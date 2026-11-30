@@ -48,8 +48,16 @@ export function prepareCompactLayout(
     return lines;
   }
 
-  const headerRow = sheet.lastRow!.number;
+  const headerRow = Number(sheet.pageSetup.printTitlesRow?.split(":").at(-1));
   if (options.incomeBreakdown) sheet.getRow(4).height = 22;
+  sheet.pageSetup.margins = {
+    left: 0.25,
+    right: 0.25,
+    top: 0.35,
+    bottom: 0.35,
+    header: 0.15,
+    footer: 0.15,
+  };
   selectFont(13);
   if (options.largestNumber !== undefined)
     ensureWidth(
@@ -58,6 +66,12 @@ export function prepareCompactLayout(
     );
   for (const [key, value] of Object.entries(options.moneyWidths ?? {}))
     ensureWidth(sheet.getColumn(key), currency.format(value));
+  for (let n = headerRow + 1; n <= sheet.rowCount; n++) {
+    sheet.getRow(n).eachCell((cell, index) => {
+      if (typeof cell.value === "number" && cell.numFmt === "#,##0.00")
+        ensureWidth(sheet.getColumn(index), currency.format(cell.value));
+    });
+  }
 
   // The age and date columns also hold money in the income summary.
   // Reserve room for the formatted figures before measuring any wrapped labels.

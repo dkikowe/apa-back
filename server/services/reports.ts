@@ -21,11 +21,36 @@ import {
   startTable,
   type ReportColumn,
   documentName,
+  reportName,
+  reportDocumentText,
+  reportRegion,
+  showParticipantCount,
   kkCollator,
   type ReportPayment,
   type ReportHeading,
   type ReportCategory,
 } from "./report-workbook.js";
+
+import {
+  compactRowHeight,
+  compactRowLines,
+  prepareCompactLayout,
+} from "./provincial-sheet-layout.js";
+import {
+  countParticipant,
+  districtCounts,
+  type RegionCounts,
+} from "./participant-distribution.js";
+
+function finishCompactReport(sheet: ExcelJS.Worksheet) {
+  const first = Number(sheet.pageSetup.printTitlesRow?.split(":").at(-1));
+  const countLines = prepareCompactLayout(sheet);
+  for (let n = first + 1; n <= sheet.rowCount; n++) {
+    const row = sheet.getRow(n);
+    row.height = compactRowHeight(compactRowLines(row, countLines));
+  }
+  finishTable(sheet);
+}
 
 const purposes: Record<ReportType, string> = {
   "mangystau-oblast":
@@ -395,6 +420,7 @@ async function addRoster(
     rosterColumns[type],
     totals,
   );
+  showParticipantCount(sheet, people.length);
   people.sort(
     (a, b) =>
       (type === "awards"
@@ -407,8 +433,11 @@ async function addRoster(
     if (type !== "awards") {
       const latin = [p.lastNameLatin, p.firstNameLatin]
         .filter(Boolean)
-        .join(" ");
-      const native = documentName(p) || p.fullNameKk || p.fullNameRu || "";
+        .join(" ")
+        .toUpperCase();
+      const native = reportName(
+        documentName(p) || p.fullNameKk || p.fullNameRu || "",
+      );
       const names = [latin, native]
         .map((name: string) => name.trim().replace(/\s+/g, " "))
         .filter(
@@ -419,7 +448,9 @@ async function addRoster(
                 0),
         );
       const birthDate = dateSchema.safeParse(p.birthDate);
-      const issuedBy = validIdentityIssuer(p.issuedBy) ? p.issuedBy : "";
+      const issuedBy = validIdentityIssuer(p.issuedBy)
+        ? reportDocumentText(p.issuedBy)
+        : "";
       const row = sheet.addRow({
         name: names.join("\n"),
         sex: type === "international" ? "Әйел" : p.sex,
@@ -430,8 +461,8 @@ async function addRoster(
               total: p.total / 100,
             }
           : {}),
-        citizenship: p.citizenship ?? "",
-        birthplace: p.birthplace ?? "",
+        citizenship: reportDocumentText(p.citizenship ?? ""),
+        birthplace: reportDocumentText(p.birthplace ?? ""),
         documentNumber:
           p.documentNumber == null ? "" : String(p.documentNumber),
         issuedBy,
@@ -443,30 +474,15 @@ async function addRoster(
       if (birthDate.success) setPaymentDate(row, "birthDate", birthDate.data);
       const number = row.getCell("documentNumber");
       number.alignment = { ...number.alignment, horizontal: "center" };
-      const nameLines = names.reduce(
-        (total, name) => total + Math.ceil(name.length / 32),
-        0,
-      );
-      row.height = Math.min(
-        409,
-        21 *
-          Math.max(
-            1,
-            nameLines,
-            Math.ceil(issuedBy.length / 30),
-            Math.ceil((p.citizenship?.length ?? 0) / 17),
-            Math.ceil((p.birthplace?.length ?? 0) / 24),
-          ),
-      );
       continue;
     }
     sheet.addRow({
-      name: documentName(p),
-      region: regionLabel(p.region),
-      village: p.village,
+      name: reportName(documentName(p)),
+      region: reportRegion(p.region),
+      village: reportName(p.village ?? ""),
     });
   }
-  finishTable(sheet);
+  finishCompactReport(sheet);
 }
 
 export async function makeReport(
@@ -478,7 +494,7 @@ export async function makeReport(
   book.creator = "Бірлік";
   book.created = new Date();
   const heading = { title: REPORT_TITLES[type], purpose: purposes[type] };
-  const territory = regionLabel(f.region) || "Барлық қала мен аудан";
+  const territory = reportRegion(f.region) || "Барлық қала мен аудан";
   if (
     ["mangystau-district", "awards", "urshyk", "international"].includes(type)
   ) {
@@ -486,38 +502,40 @@ export async function makeReport(
   }
   if (type === "members") {
     const sheet = startTable(book, "Есеп", heading, f.year, [
-      { header: "Тегі", key: "lastName", width: 24 },
-      { header: "Аты", key: "firstName", width: 24 },
-      { header: "Латынша тегі", key: "lastNameLatin", width: 24 },
-      { header: "Латынша аты", key: "firstNameLatin", width: 24 },
-      { header: "Әкесінің аты", key: "middleName", width: 24 },
-      { header: "Туған күні", key: "birthDate", width: 16 },
-      { header: "Жасы", key: "age", width: 10 },
-      { header: "Жас санаты", key: "ageLabel", width: 30 },
+      { header: "Аты-жөні", key: "name", width: 32 },
+      { header: "Латынша аты-жөні", key: "latinName", width: 26 },
+      { header: "Туған күні", key: "birthDate", width: 13 },
+      { header: "Жасы", key: "age", width: 7 },
+      { header: "Жас санаты", key: "ageLabel", width: 17 },
       { header: "Аймақ", key: "region", width: 25 },
-      { header: "Елді мекен", key: "village", width: 25 },
+      { header: "Елді мекен", key: "village", width: 17 },
       { header: "Телефон", key: "phone", width: 20 },
-      { header: "ЖСН", key: "iin", width: 18 },
-      { header: "Куәлік нөмірі", key: "documentNumber", width: 20 },
-      { header: "Кім берді", key: "issuedBy", width: 40 },
-      {
-        header: "Жеке куәліктің жарамдылық мерзімі",
-        key: "validityPeriod",
-        width: 35,
-      },
-      { header: "Жыл", key: "year", width: 12 },
-      { header: "Төленді, ₸", key: "totalPaid", width: 18, money: true },
-      { header: "Қалды, ₸", key: "remaining", width: 18, money: true },
-      { header: "Артық төлем, ₸", key: "overpayment", width: 18, money: true },
-      { header: "Мәртебе", key: "status", width: 24 },
-      { header: "Мәліметтер", key: "completeness", width: 20 },
-      { header: "Ескертпе", key: "notes", width: 50 },
+      { header: "ЖСН", key: "iin", width: 15 },
+      { header: "Куәлік нөмірі", key: "documentNumber", width: 16 },
+      { header: "Кім берді", key: "issuedBy", width: 23 },
+      { header: "Жарамдылық мерзімі", key: "validityPeriod", width: 26 },
+      { header: "Жыл", key: "year", width: 8 },
+      { header: "Төленді, ₸", key: "totalPaid", width: 13, money: true },
+      { header: "Қалды, ₸", key: "remaining", width: 12, money: true },
+      { header: "Артық төлем, ₸", key: "overpayment", width: 13, money: true },
+      { header: "Мәртебе", key: "status", width: 14 },
+      { header: "Мәліметтер", key: "completeness", width: 14 },
+      { header: "Ескертпе", key: "notes", width: 26 },
     ]);
+    const regions = new Map<string, RegionCounts>();
+    let count = 0;
     for await (const row of Participant.aggregate(memberPipeline(f)).cursor()) {
       sheet.addRow({
         ...row,
+        name: reportName(documentName(row)),
+        latinName: [row.lastNameLatin, row.firstNameLatin]
+          .filter(Boolean)
+          .join(" ")
+          .toUpperCase(),
+        issuedBy: reportDocumentText(row.issuedBy ?? ""),
         validityPeriod: validityPeriod(row.issueDate, row.expiryDate),
-        region: regionLabel(row.region),
+        region: reportRegion(row.region),
+        village: reportName(row.village ?? ""),
         completeness: missingParticipantFields(row).length
           ? "Толық емес"
           : "Толық",
@@ -527,12 +545,46 @@ export async function makeReport(
         overpayment: row.overpayment / 100,
         ageLabel:
           row.ageGroup == null
-            ? "Туған күні көрсетілмеген"
+            ? "Жасы көрсетілмеген"
             : AGE_LABELS[row.ageGroup],
         status: STATUS_LABELS[row.status as keyof typeof STATUS_LABELS],
       });
+      countParticipant(regions, row.region || "", row.ageGroup ?? null);
+      count++;
     }
-    finishTable(sheet);
+    showParticipantCount(sheet, count);
+    finishCompactReport(sheet);
+    const breakdown = startTable(
+      book,
+      "Аймақ пен жас",
+      {
+        title: `${heading.title} · Аймақ пен жас`,
+        purpose: "Таңдалған тізімдегі адамдардың жас санаттары.",
+      },
+      f.year,
+      [
+        { header: "Аймақ", key: "region", width: 32 },
+        ...AGE_LABELS.map((header, index) => ({
+          header,
+          key: `age${index}`,
+          width: 15,
+        })),
+        { header: "Жасы көрсетілмеген", key: "unknownAge", width: 16 },
+        { header: "Барлығы", key: "total", width: 12 },
+      ],
+    );
+    for (const entry of districtCounts(regions)) {
+      if (f.region && f.region !== entry.region) continue;
+      breakdown.addRow({
+        ...entry,
+        region: reportRegion(entry.region) || "Аймағы көрсетілмеген",
+        ...Object.fromEntries(
+          entry.ages.map((value, index) => [`age${index}`, value]),
+        ),
+      });
+    }
+    showParticipantCount(breakdown, count);
+    finishCompactReport(breakdown);
   } else if (type === "mangystau-oblast" || type === "mangystau-district") {
     const byRegion = type === "mangystau-district";
     if (!byRegion) await backfillRegistrationNumbers();
@@ -608,8 +660,8 @@ export async function makeReport(
   } else if (type === "financial") {
     const summary = await financialSummary(f.year);
     const sheet = startTable(book, "Есеп", heading, f.year, [
-      { header: "Көрсеткіш", key: "label", width: 45 },
-      { header: "Сома, ₸", key: "amount", width: 25, money: true },
+      { header: "Көрсеткіш", key: "label", width: 30 },
+      { header: "Сома, ₸", key: "amount", width: 18, money: true },
     ]);
     for (const [key, label] of Object.entries({
       membership: "Мүшелік жарналар",
@@ -620,13 +672,13 @@ export async function makeReport(
       balance: "Есептік қалдық",
     }))
       sheet.addRow({ label, amount: (summary as any)[key] / 100 });
-    finishTable(sheet);
+    finishCompactReport(sheet);
   } else {
     const sheet = startTable(book, "Есеп", heading, f.year, [
       { header: "Күні мен уақыты (Астана)", key: "date", width: 25 },
       { header: "Санат", key: "category", width: 28 },
       { header: "Сома, ₸", key: "amount", width: 20, money: true },
-      { header: "Түсініктеме", key: "description", width: 50 },
+      { header: "Түсініктеме", key: "description", width: 34 },
     ]);
     const dateRange = { $gte: `${f.year}-01-01`, $lt: `${f.year + 1}-01-01` };
     const manual = await Finance.find({
@@ -662,7 +714,7 @@ export async function makeReport(
       const row = sheet.addRow({ ...entry, amount: entry.amount / 100 });
       setPaymentDate(row, "date", entry.day, entry.time);
     }
-    finishTable(sheet);
+    finishCompactReport(sheet);
   }
   return book.xlsx.writeBuffer();
 }

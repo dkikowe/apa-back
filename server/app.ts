@@ -37,6 +37,7 @@ import {
   listMembers,
   memberPipeline,
   normalizeParticipant,
+  participantDistribution,
 } from "./services/members.js";
 import { reportFilename } from "../shared/report-names.js";
 import { backfillRegistrationNumbers } from "./services/registration-numbers.js";
@@ -380,6 +381,9 @@ export function createApp() {
   );
   app.get("/api/participants", async (req, res) =>
     res.json(await listMembers(filtersSchema.parse(req.query))),
+  );
+  app.get("/api/participants/distribution", async (_req, res) =>
+    res.json(await participantDistribution()),
   );
   app.post("/api/participants", async (req, res) => {
     const data = participantSchema.parse(req.body);

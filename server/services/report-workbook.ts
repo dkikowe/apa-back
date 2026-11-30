@@ -24,7 +24,11 @@ export type ReportColumn = {
 export type ReportHeading = { title: string; purpose: string };
 type IncomeTotal = { label: string; amount: number };
 const tengeFormat = "#,##0.00";
-const ordinalColumn: ReportColumn = { header: "№", key: "rowNumber", width: 6.5 };
+const ordinalColumn: ReportColumn = {
+  header: "№",
+  key: "rowNumber",
+  width: 6.5,
+};
 export const kkCollator = new Intl.Collator("kk", { numeric: true });
 
 export function startTable(
@@ -237,13 +241,38 @@ export type ReportPayment = {
 export function documentName(p: ParticipantInfo) {
   return [p.lastName, p.firstName, p.middleName].filter(Boolean).join(" ");
 }
+export function reportName(value = "") {
+  return value.replace(/\p{L}[\p{L}\p{M}]*/gu, (word) =>
+    /\p{Script=Cyrillic}/u.test(word) && word === word.toLocaleUpperCase("kk")
+      ? word[0] + word.slice(1).toLocaleLowerCase("kk")
+      : word,
+  );
+}
+export function reportDocumentText(value = "") {
+  return /\p{Script=Cyrillic}/u.test(value) &&
+    value === value.toLocaleUpperCase("kk")
+    ? value
+        .toLocaleLowerCase("kk")
+        .replace(/\p{L}/u, (letter) => letter.toLocaleUpperCase("kk"))
+    : value;
+}
+export const reportRegion = (region: string) =>
+  regionLabel(region).replace(/^Маңғыстау облысы,/u, "Маңғ. обл.,");
+
+export function showParticipantCount(sheet: ExcelJS.Worksheet, count: number) {
+  const cell = sheet.getCell("A2");
+  cell.value = `Барлығы — ${count} адам. ${cell.text}`;
+}
 function personName(p?: ParticipantInfo, allowLatin = true) {
   if (!p || p.deletedAt) return "Жойылған қатысушы";
   if (p.siteHiddenAt) return "Жасырылған қатысушы";
   return (
-    documentName(p) ||
+    reportName(documentName(p)) ||
     (allowLatin &&
-      [p.lastNameLatin, p.firstNameLatin].filter(Boolean).join(" ")) ||
+      [p.lastNameLatin, p.firstNameLatin]
+        .filter(Boolean)
+        .join(" ")
+        .toUpperCase()) ||
     "Аты-жөні көрсетілмеген"
   );
 }
@@ -470,8 +499,8 @@ export function addPaymentTables(
       ]
     : [{ label: "Төлемдер жиыны, ₸", amount: received }];
   const areaColumns = [
-    { header: "Аймақ", key: "region", width: district ? 26 : 34 },
-    { header: "Елді мекен", key: "village", width: district ? 17 : 23 },
+    { header: "Аймақ", key: "region", width: 26 },
+    { header: "Елді мекен", key: "village", width: 17 },
   ];
   const categoryColumns = categories.map(([key, label]) => ({
     header:
@@ -479,7 +508,7 @@ export function addPaymentTables(
         ? "Мүшелік жарна (6 500 ₸)"
         : `${label}, ₸`,
     key,
-    width: provincial ? 32 : district ? 17 : 24,
+    width: provincial ? 32 : 17,
     money: !provincial,
   }));
   const summary = startTable(
@@ -492,7 +521,7 @@ export function addPaymentTables(
       {
         header: regional ? "Аты-жөні (құжат бойынша)" : "Қатысушы",
         key: "name",
-        width: regional ? 30 : 36,
+        width: 30,
       },
       ...(provincial
         ? [
@@ -515,7 +544,7 @@ export function addPaymentTables(
             {
               header: "Соңғы чек күні мен уақыты (Астана)",
               key: "latest",
-              width: district ? 23 : 25,
+              width: 23,
             },
           ]
         : []),
@@ -523,7 +552,7 @@ export function addPaymentTables(
       {
         header: "Барлығы, ₸",
         key: "total",
-        width: regional ? 15 : 22,
+        width: 15,
         money: true,
       },
       ...(provincial
@@ -563,26 +592,29 @@ export function addPaymentTables(
     }
     return kkCollator.compare(accountName(a.person), accountName(b.person));
   });
-  const countLines = regional
-    ? prepareCompactLayout(summary, {
-        incomeBreakdown: provincial,
-        largestNumber: provincial
-          ? accounts.reduce(
-              (max, a) =>
-                Math.max(max, visibleRegistrationNumber(a.person) ?? 0),
-              0,
-            )
-          : undefined,
-        moneyWidths: {
-          total: received / 100,
-          ...(district
-            ? Object.fromEntries(
-                categoryColumns.map(({ key }) => [key, received / 100]),
-              )
-            : {}),
-        },
-      })
-    : undefined;
+  showParticipantCount(
+    summary,
+    accounts.filter(
+      ({ person }) => person && !person.deletedAt && !person.siteHiddenAt,
+    ).length,
+  );
+  const countLines = prepareCompactLayout(summary, {
+    incomeBreakdown: provincial,
+    largestNumber: provincial
+      ? accounts.reduce(
+          (max, a) => Math.max(max, visibleRegistrationNumber(a.person) ?? 0),
+          0,
+        )
+      : undefined,
+    moneyWidths: {
+      total: received / 100,
+      ...(!provincial
+        ? Object.fromEntries(
+            categoryColumns.map(({ key }) => [key, received / 100]),
+          )
+        : {}),
+    },
+  });
   for (const account of accounts) {
     const p = account.person;
     const age = regional ? ageAt(p?.birthDate || "") : NaN;
@@ -599,8 +631,8 @@ export function addPaymentTables(
             ageGroup: group === null ? null : AGE_LABELS[group],
           }
         : {}),
-      region: regionLabel(p?.region || ""),
-      village: p?.village,
+      region: reportRegion(p?.region || ""),
+      village: p?.village ? reportName(p.village) : p?.village,
       ...(!provincial
         ? Object.fromEntries(
             categories.map(([key]) => [
@@ -612,7 +644,7 @@ export function addPaymentTables(
       total: [...account.sums.values()].reduce((a, b) => a + b, 0) / 100,
     });
     if (regional) setPaymentDate(row, "birthDate", p?.birthDate);
-    if (provincial && countLines) {
+    if (provincial) {
       for (const key of ["age", "registrationNumber"])
         row.getCell(key).alignment = {
           vertical: "middle",
@@ -626,7 +658,7 @@ export function addPaymentTables(
         account.latest?.paymentDate,
         account.latest?.paymentTime,
       );
-    if (district && countLines)
+    if (!provincial)
       row.height = compactRowHeight(compactRowLines(row, countLines));
   }
   finishTable(summary);
@@ -642,29 +674,29 @@ export function addPaymentTables(
     year,
     [
       ...(provincial ? [registrationNumberColumn] : []),
-      { header: "Қатысушы", key: "name", width: district ? 30 : 36 },
+      { header: "Қатысушы", key: "name", width: 30 },
       ...(provincial
         ? [
             {
               header: "Сома, күні мен уақыты (Астана)",
               key: "payment",
-              width: 40,
+              width: 34,
             },
           ]
         : [
             {
               header: "Чек күні мен уақыты (Астана)",
               key: "paidAt",
-              width: district ? 23 : 26,
+              width: 23,
             },
           ]),
-      { header: "Төлем мақсаты", key: "purpose", width: district ? 21 : 28 },
+      { header: "Төлем мақсаты", key: "purpose", width: 21 },
       ...(!provincial
         ? [
             {
               header: "Сома, ₸",
               key: "amount",
-              width: district ? 15 : 18,
+              width: 15,
               money: true,
             },
           ]
@@ -672,30 +704,30 @@ export function addPaymentTables(
       {
         header: provincial ? "Жіберуші" : "Төлеген адам",
         key: "payerName",
-        width: district ? 23 : 28,
+        width: 23,
       },
-      { header: "Алушы", key: "recipientName", width: district ? 34 : 37 },
-      { header: "Чек нөмірі", key: "receiptNumber", width: district ? 23 : 29 },
-      { header: "Төлем тәсілі", key: "method", width: district ? 17 : 24 },
+      { header: "Алушы", key: "recipientName", width: 34 },
+      { header: "Чек нөмірі", key: "receiptNumber", width: 23 },
+      { header: "Төлем тәсілі", key: "method", width: 17 },
       {
         header: "Чек түрі",
         key: "receiptTypeLabel",
-        width: district ? 22 : 26,
+        width: 22,
       },
-      { header: "Жарна жылы", key: "year", width: district ? 12 : 15 },
+      { header: "Жарна жылы", key: "year", width: 12 },
     ],
   );
-  const detailLines = district
-    ? prepareCompactLayout(details, {
-        moneyWidths: {
+  const detailLines = prepareCompactLayout(details, {
+    moneyWidths: provincial
+      ? {}
+      : {
           amount:
             payments.reduce(
               (highest, payment) => Math.max(highest, payment.amount ?? 0),
               0,
             ) / 100,
         },
-      })
-    : undefined;
+  });
   for (const p of payments) {
     const row = details.addRow({
       ...p,
@@ -732,8 +764,9 @@ export function addPaymentTables(
         { header: "Түсініктеме", key: "description", width: 55 },
       ],
     );
+    const incomeLines = prepareCompactLayout(sheet);
     for (const entry of regional.otherIncome) {
-      sheet.addRow({
+      const row = sheet.addRow({
         datedAmount: provincialPaymentText({
           amount: entry.amount,
           paymentDate: entry.date,
@@ -741,6 +774,7 @@ export function addPaymentTables(
         category: entry.category,
         description: entry.description,
       });
+      row.height = compactRowHeight(compactRowLines(row, incomeLines));
     }
     finishTable(sheet);
   }

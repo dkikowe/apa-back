@@ -3,6 +3,11 @@ import { z } from "zod";
 import { Participant } from "../models.js";
 import { backfillRegistrationNumbers } from "./registration-numbers.js";
 import { FEE, today } from "../../shared/domain.js";
+import {
+  countParticipant,
+  districtCounts,
+  type RegionCounts,
+} from "./participant-distribution.js";
 export const filtersSchema = z.object({
   year: z.coerce
     .number()
@@ -202,6 +207,36 @@ export function memberPipeline(
   if (f.status) stages.push({ $match: { status: f.status } });
   return stages;
 }
+export async function participantDistribution() {
+  const filters = filtersSchema.parse({});
+  const pipeline = memberPipeline(filters);
+  const rows = await Participant.aggregate<{
+    _id: { region: string; ageGroup: number | null };
+    count: number;
+  }>([
+    ...pipeline.slice(
+      0,
+      pipeline.findIndex((stage) => "$lookup" in stage),
+    ),
+    {
+      $group: {
+        _id: {
+          region: { $ifNull: ["$region", ""] },
+          ageGroup: "$ageGroup",
+        },
+        count: { $sum: 1 },
+      },
+    },
+  ]);
+  const regions = new Map<string, RegionCounts>();
+  for (const { _id, count } of rows)
+    countParticipant(regions, _id.region, _id.ageGroup, count);
+  return {
+    total: rows.reduce((total, row) => total + row.count, 0),
+    rows: districtCounts(regions),
+  };
+}
+
 export async function listMembers(f: Filters) {
   await backfillRegistrationNumbers();
   const field = {

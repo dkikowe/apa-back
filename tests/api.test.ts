@@ -208,7 +208,14 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
     const book = new ExcelJS.Workbook();
     await book.xlsx.load(response.body);
     expect(book.worksheets[0].rowCount).toBe(4);
-    expect(book.worksheets[0].getCell("C4").value).toBe("Меруерт");
+    expect(book.worksheets[0].getCell("B4").text).toContain("Меруерт");
+    expect(book.worksheets[0].getCell("A2").text).toContain("Барлығы — 1 адам");
+    expect(book.worksheets[0].getRow(3).values).toEqual(
+      expect.arrayContaining(["Аты-жөні", "Латынша аты-жөні"]),
+    );
+    expect(book.getWorksheet("Аймақ пен жас")?.getCell("A2").text).toContain(
+      "Барлығы — 1 адам",
+    );
   });
   it("records expenses without duplicating membership income", async () => {
     let r = await agent.get("/api/statistics?year=2026");
@@ -2830,6 +2837,9 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
     const { ageAt, ageGroup, AGE_LABELS, RECEIPT_TYPES } =
       await import("../shared/domain.js");
     const year = 2044;
+    const startingDistribution = (
+      await agent.get("/api/participants/distribution").expect(200)
+    ).body;
     const common = {
       lastName: "Есепсынақ",
       firstName: "Үлгі",
@@ -2872,6 +2882,21 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       region: "Ақтау",
       archivedAt: new Date(),
     });
+    const updatedDistribution = (
+      await agent.get("/api/participants/distribution").expect(200)
+    ).body;
+    expect(updatedDistribution.total).toBe(startingDistribution.total + 3);
+    expect(
+      updatedDistribution.rows.reduce(
+        (total: number, region: { total: number }) => total + region.total,
+        0,
+      ),
+    ).toBe(updatedDistribution.total);
+    const unknownAge = (rows: { region: string; unknownAge: number }[]) =>
+      rows.find((row) => row.region === "Ақтау")!.unknownAge;
+    expect(unknownAge(updatedDistribution.rows)).toBe(
+      unknownAge(startingDistribution.rows) + 1,
+    );
     const [show, villageFee, otherFee, emptyFee] = await PaymentCategory.create(
       [
         { name: "Көрме", nameKey: "regional-test-show", amount: 650000 },
@@ -3381,7 +3406,7 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       Жынысы: "Әйел",
       Азаматтығы: a.citizenship,
       "Туған жері": a.birthplace,
-      "Кім берді": a.issuedBy,
+      "Кім берді": "Қр ішкі істер министрлігі",
       "Жарамдылық мерзімі": "01.01.2020 — 01.01.2030",
     });
     const rowsAsText = JSON.stringify(internationalSheet.getSheetValues());
@@ -3492,7 +3517,7 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       Жынысы: a.sex,
       Азаматтығы: a.citizenship,
       "Туған жері": a.birthplace,
-      "Кім берді": a.issuedBy,
+      "Кім берді": "Қр ішкі істер министрлігі",
       "Жарамдылық мерзімі": "01.01.2020 — 01.01.2030",
       "Мүшелік жарна, ₸": 12987,
       "Тіркеу ақысы, ₸": 1600,
