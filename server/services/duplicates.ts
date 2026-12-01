@@ -83,6 +83,8 @@ export type DuplicateInfo = {
   message: string;
   participantId?: string;
   paymentId?: string;
+  participantName?: string;
+  paymentYear?: number;
   duplicateDocumentId?: string;
   canReuse?: boolean;
 };
@@ -143,7 +145,7 @@ export async function paymentConflict(
     ...(except ? { _id: { $ne: except } } : {}),
     $or: alternatives,
   })
-    .select("participantId paymentDate paymentTime fileHash")
+    .select("participantId paymentDate paymentTime fileHash year")
     .session(session || null)
     .lean();
   const pay = candidates.find((candidate) => {
@@ -159,7 +161,11 @@ export async function paymentConflict(
 }
 
 export async function savedPaymentConflict(
-  pay: { _id: mongoose.Types.ObjectId; participantId: mongoose.Types.ObjectId },
+  pay: {
+    _id: mongoose.Types.ObjectId;
+    participantId: mongoose.Types.ObjectId;
+    year?: number | null;
+  },
   session?: mongoose.ClientSession,
 ): Promise<DuplicateInfo> {
   const p = await Participant.findOne({
@@ -167,12 +173,25 @@ export async function savedPaymentConflict(
     deletedAt: null,
     siteHiddenAt: null,
   })
-    .select("lastName firstName")
+    .select("lastName firstName middleName")
     .session(session || null)
     .lean();
+  const participantName = [p?.lastName, p?.firstName, p?.middleName]
+    .filter(Boolean)
+    .join(" ");
   return {
-    message: `Бұл чек бұрын тіркелген${name(p) ? `: ${name(p)}` : ""}. Қайта қосуға болмайды.`,
-    ...(p ? { participantId: String(p._id) } : {}),
+    message: participantName
+      ? `Чек ${participantName} деген қатысушыға тіркелген.`
+      : p
+        ? "Бұл чек бұрын тіркелген. Қатысушының карточкасын ашыңыз."
+        : "Бұл чек бұрын тіркелген. Қатысушының карточкасы қолжетімсіз.",
+    ...(p
+      ? {
+          participantId: String(p._id),
+          participantName,
+          paymentYear: pay.year ?? undefined,
+        }
+      : {}),
     paymentId: String(pay._id),
   };
 }

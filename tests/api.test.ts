@@ -2312,16 +2312,22 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       expect(blocked.body).toMatchObject({
         paymentId: pay.body._id,
         participantId: right._id,
+        participantName: "ДұрысТаңдау",
+        paymentYear: 2026,
       });
-      expect(
-        (
-          await post(`/api/participants/${wrong._id}/payments`, {
-            ...base,
-            ...fields,
-            receiptDocumentId: resumed.body.id,
-          })
-        ).status,
-      ).toBe(400);
+      const attachedElsewhere = await post(
+        `/api/participants/${wrong._id}/payments`,
+        {
+          ...base,
+          ...fields,
+          receiptDocumentId: resumed.body.id,
+        },
+      ).expect(409);
+      expect(attachedElsewhere.body).toMatchObject({
+        participantId: right._id,
+        participantName: "ДұрысТаңдау",
+        paymentId: pay.body._id,
+      });
       expect(put).toHaveBeenCalledTimes(1);
     } finally {
       put.mockRestore();

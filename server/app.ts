@@ -740,13 +740,27 @@ export function createApp() {
           _id: receiptDocumentId,
           kind: "receipt",
           ownerId: req.session.adminId,
-          $or: [{ participantId: null }, { participantId }],
         }).session(s);
         if (!doc)
           throw new HttpError(
             400,
             "Чек табылмады немесе басқа қатысушыға тіркелген.",
           );
+        const attachedPayment = await Payment.findOne({
+          receiptDocumentId: doc._id,
+          ...(id ? { _id: { $ne: id } } : {}),
+        })
+          .session(s)
+          .lean();
+        if (attachedPayment)
+          throw new DuplicateError(
+            await savedPaymentConflict(attachedPayment, s),
+          );
+        if (
+          doc.participantId &&
+          String(doc.participantId) !== String(participantId)
+        )
+          throw new HttpError(400, "Чек басқа қатысушыға тіркелген.");
         checkFailedAttachment(
           doc,
           receiptDocumentId,
@@ -771,16 +785,6 @@ export function createApp() {
               "Файлдағы және мәтіндегі чек нөмірі, күні мен уақыты сәйкес келуі керек.",
             );
         }
-        const attachedPayment = await Payment.findOne({
-          receiptDocumentId: doc._id,
-          ...(id ? { _id: { $ne: id } } : {}),
-        })
-          .session(s)
-          .lean();
-        if (attachedPayment)
-          throw new DuplicateError(
-            await savedPaymentConflict(attachedPayment, s),
-          );
         fileHash = doc.hash || undefined;
         await Document.updateOne(
           { _id: doc._id },
