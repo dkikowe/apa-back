@@ -1,3 +1,5 @@
+import { regionLabel } from "./locations.js";
+
 export const REPORT_TITLES = {
   "mangystau-oblast": "Маңғыстау облысының тіркеу және кіріс есебі",
   "mangystau-district": "Маңғыстау облысының аймақтық тізімі",
@@ -13,6 +15,27 @@ export const REPORT_TITLES = {
 
 export type ReportType = keyof typeof REPORT_TITLES;
 
-export function reportFilename(type: ReportType, year: number | string) {
-  return `${REPORT_TITLES[type]} — ${year}.xlsx`;
+export const regionalReports: readonly ReportType[] = [
+  "mangystau-district",
+  "awards",
+  "urshyk",
+  "international",
+  "members",
+  "payments",
+];
+
+export function reportFilename(
+  type: ReportType,
+  year: number | string,
+  region?: string,
+) {
+  const selectedArea = regionalReports.includes(type)
+    ? regionLabel(region)
+        .replace(/[\\/:*?"<>|]/g, " ")
+        .trim()
+    : "";
+  const area = selectedArea || (type === "members" ? "Маңғыстау облысы" : "");
+  return [REPORT_TITLES[type], area, `${year}.xlsx`]
+    .filter(Boolean)
+    .join(" — ");
 }

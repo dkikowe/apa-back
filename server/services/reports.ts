@@ -1,6 +1,10 @@
 import ExcelJS from "exceljs";
 import { Types } from "mongoose";
-import { REPORT_TITLES, type ReportType } from "../../shared/report-names.js";
+import {
+  regionalReports,
+  REPORT_TITLES,
+  type ReportType,
+} from "../../shared/report-names.js";
 import { regionLabel } from "../../shared/locations.js";
 import { Participant, Payment, PaymentCategory, Finance } from "../models.js";
 import { filtersSchema, memberPipeline, type Filters } from "./members.js";
@@ -515,10 +519,8 @@ export async function makeReport(
   book.creator = "Бірлік";
   book.created = new Date();
   const heading = { title: REPORT_TITLES[type], purpose: purposes[type] };
-  const territory = reportRegion(f.region) || "Барлық қала мен аудан";
-  if (
-    ["mangystau-district", "awards", "urshyk", "international"].includes(type)
-  ) {
+  const territory = reportRegion(f.region) || "Маңғыстау облысы";
+  if (regionalReports.includes(type)) {
     heading.purpose += ` Аймақ — ${territory}.`;
   }
   if (type === "members") {

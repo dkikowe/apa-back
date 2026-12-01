@@ -3037,7 +3037,13 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       );
       expect(
         decodeURIComponent(result.headers["content-disposition"]),
-      ).toContain(reportFilename(type, year));
+      ).toContain(
+        reportFilename(
+          type,
+          year,
+          new URLSearchParams(filter).get("region") ?? undefined,
+        ),
+      );
       const book = new ExcelJS.Workbook();
       await book.xlsx.load(result.body);
       for (const sheet of book.worksheets) {

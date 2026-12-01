@@ -1276,7 +1276,7 @@ export function createApp() {
     res.set({
       "Content-Type":
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "Content-Disposition": `attachment; filename="${type}-${f.year}.xlsx"; filename*=UTF-8''${encodeURIComponent(reportFilename(type, f.year))}`,
+      "Content-Disposition": `attachment; filename="${type}-${f.year}.xlsx"; filename*=UTF-8''${encodeURIComponent(reportFilename(type, f.year, f.region))}`,
     });
     res.send(Buffer.from(file));
   });
