@@ -2,15 +2,44 @@ import { createCanvas } from "@napi-rs/canvas";
 import type ExcelJS from "exceljs";
 
 const excelWidthInPixels = 7; // Width of a digit in the workbook's Normal style.
+export const tableFontSize = 12;
 const currency = new Intl.NumberFormat("en-US", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
 
+export function printTable(sheet: ExcelJS.Worksheet, headerRow?: number) {
+  const width = sheet.columns.reduce(
+    (n, column) => n + (column.width ?? 10),
+    0,
+  );
+  const lastColumn = sheet.getColumn(sheet.columnCount).letter;
+  Object.assign(sheet.pageSetup, {
+    orientation: width <= 98 ? "portrait" : "landscape",
+    paperSize: 9, // A4
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 0,
+    printArea: `A1:${lastColumn}${sheet.rowCount}`,
+    showGridLines: headerRow !== undefined,
+    margins: {
+      left: 0.25,
+      right: 0.25,
+      top: 0.3,
+      bottom: 0.35,
+      header: 0.12,
+      footer: 0.15,
+    },
+  });
+  if (headerRow !== undefined)
+    sheet.pageSetup.printTitlesRow = `${headerRow}:${headerRow}`;
+  sheet.headerFooter.oddFooter = "&R&P / &N";
+}
+
 export function prepareCompactLayout(
   sheet: ExcelJS.Worksheet,
   options: {
-    incomeBreakdown?: boolean;
+    mergedSummaryRow?: number;
     largestNumber?: number;
     moneyWidths?: Record<string, number>;
   } = {},
@@ -27,7 +56,7 @@ export function prepareCompactLayout(
   function lineCount(width: number, text: string, filter = false) {
     const available = Math.max(
       12,
-      width * excelWidthInPixels - (filter ? 24 : 7),
+      width * excelWidthInPixels - (filter ? 21 : 8),
     );
     const space = widthOf(" ");
     let lines = 0;
@@ -49,16 +78,7 @@ export function prepareCompactLayout(
   }
 
   const headerRow = Number(sheet.pageSetup.printTitlesRow?.split(":").at(-1));
-  if (options.incomeBreakdown) sheet.getRow(4).height = 22;
-  sheet.pageSetup.margins = {
-    left: 0.25,
-    right: 0.25,
-    top: 0.35,
-    bottom: 0.35,
-    header: 0.15,
-    footer: 0.15,
-  };
-  selectFont(13);
+  selectFont(tableFontSize);
   if (options.largestNumber !== undefined)
     ensureWidth(
       sheet.getColumn("registrationNumber"),
@@ -73,23 +93,21 @@ export function prepareCompactLayout(
     });
   }
 
-  // The age and date columns also hold money in the income summary.
-  // Reserve room for the formatted figures before measuring any wrapped labels.
+  // Totals share the table columns. Give formatted numbers enough space.
+  selectFont(11, true);
   for (let n = 3; n < headerRow; n++) {
-    if (options.incomeBreakdown && n === 4) continue;
-    const row = sheet.getRow(n);
-    selectFont(n === 3 ? 14 : 13, true);
-    row.eachCell((cell, index) => {
-      cell.alignment = { ...cell.alignment, indent: 0 };
+    sheet.getRow(n).eachCell((cell, index) => {
       if (typeof cell.value === "number")
         ensureWidth(sheet.getColumn(index), currency.format(cell.value));
     });
   }
+  // Ensure money values in a narrow column remain numbers visible in print.
   for (let n = 3; n <= headerRow; n++) {
-    if (options.incomeBreakdown && n === 4) continue;
-    const size = n === 3 ? 14 : 13;
-    selectFont(size, n === 3 || n === headerRow);
     const row = sheet.getRow(n);
+    if (n === options.mergedSummaryRow) {
+      row.height = 17;
+      continue;
+    }
     let lines = 1;
     row.eachCell((cell, index) => {
       if (typeof cell.value === "string")
@@ -102,25 +120,26 @@ export function prepareCompactLayout(
           ),
         );
     });
-    row.height = Math.min(409, lines * (size + 4) + (n === headerRow ? 6 : 4));
+    row.height = Math.min(409, lines * 14 + (n === headerRow ? 5 : 3));
   }
 
   const tableWidth = sheet.columns.reduce(
     (sum, column) => sum + (column.width ?? 10),
     0,
   );
-  selectFont(19, true);
+  selectFont(16, true);
   sheet.getCell("A1").alignment = { vertical: "middle", wrapText: true };
   sheet.getRow(1).height = Math.max(
-    28,
-    lineCount(tableWidth, sheet.getCell("A1").text) * 23 + 4,
-  );
-  selectFont(13);
-  sheet.getRow(2).height = Math.max(
     22,
-    lineCount(tableWidth, sheet.getCell("A2").text) * 17 + 3,
+    lineCount(tableWidth, sheet.getCell("A1").text) * 19 + 3,
+  );
+  selectFont(11);
+  sheet.getRow(2).height = Math.max(
+    17,
+    lineCount(tableWidth, sheet.getCell("A2").text) * 14 + 3,
   );
 
+  selectFont(tableFontSize);
   return (key: string | number, text: string) =>
     lineCount(sheet.getColumn(key).width ?? 10, text);
 }
@@ -138,4 +157,4 @@ export function compactRowLines(
 }
 
 export const compactRowHeight = (lines: number) =>
-  Math.min(409, lines * 17 + 3);
+  Math.min(409, lines * 14 + 2);

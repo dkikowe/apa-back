@@ -41,6 +41,12 @@ import {
 } from "./services/members.js";
 import { reportFilename } from "../shared/report-names.js";
 import { backfillRegistrationNumbers } from "./services/registration-numbers.js";
+import {
+  paymentCategoryDisplay,
+  primaryRegistrationCategory,
+  registrationFeeLabel,
+  registrationFeeName,
+} from "./services/registration-fee.js";
 import { statistics, makeReport, reportTypes } from "./services/reports.js";
 import { storage } from "./services/storage.js";
 import {
@@ -448,10 +454,31 @@ export function createApp() {
       ),
     );
     if (!p) throw new HttpError(404, "Қатысушы табылмады.");
-    const payments = await Payment.find({ participantId: p._id })
-      .sort({ paymentDate: -1, paymentTime: -1, createdAt: -1, _id: -1 })
-      .lean();
-    res.json({ ...p, payments });
+    const [payments, registrationCategories] = await Promise.all([
+      Payment.find({ participantId: p._id })
+        .sort({ paymentDate: -1, paymentTime: -1, createdAt: -1, _id: -1 })
+        .lean(),
+      PaymentCategory.find({ name: registrationFeeName })
+        .sort({ createdAt: 1, _id: 1 })
+        .select("name")
+        .lean(),
+    ]);
+    const registration = primaryRegistrationCategory(registrationCategories);
+    const registrationIds = new Set(
+      registrationCategories.map(({ _id }) => String(_id)),
+    );
+    res.json({
+      ...p,
+      payments: payments.map((item) =>
+        paymentCategoryDisplay(item, registrationIds) === registrationFeeLabel
+          ? {
+              ...item,
+              paymentCategoryId: registration?._id,
+              paymentCategoryName: registrationFeeLabel,
+            }
+          : item,
+      ),
+    });
   });
   app.patch("/api/participants/:id", async (req, res) => {
     const id = checkId(req.params.id);
@@ -622,20 +649,37 @@ export function createApp() {
     res.json({ ok: true });
   });
   app.get("/api/payment-categories", async (_req, res) => {
+    const categories = await PaymentCategory.find()
+      .sort({ createdAt: 1, _id: 1 })
+      .select("name amount")
+      .lean();
+    const registration = primaryRegistrationCategory(categories);
     res.json({
-      items: await PaymentCategory.find()
-        .sort({ createdAt: 1, _id: 1 })
-        .select("name amount")
-        .lean(),
+      items: categories.flatMap((category) =>
+        !registrationFeeName.test(category.name)
+          ? [category]
+          : category === registration
+            ? [{ ...category, name: registrationFeeLabel }]
+            : [],
+      ),
     });
   });
   app.post("/api/payment-categories", async (req, res) => {
     const data = paymentCategorySchema.parse(req.body);
-    const name = data.name.normalize("NFKC").replace(/\s+/g, " ");
+    const inputName = data.name.normalize("NFKC").replace(/\s+/g, " ");
+    const isRegistration = registrationFeeName.test(inputName);
+    const name = isRegistration ? registrationFeeLabel : inputName;
     const nameKey = name.toLocaleLowerCase("kk-KZ");
     if (nameKey === MEMBERSHIP_PAYMENT_LABEL.toLocaleLowerCase("kk-KZ"))
       throw new HttpError(409, "Мүшелік жарна тізімде бар.");
     const created = await atomic(async (session) => {
+      if (
+        isRegistration &&
+        (await PaymentCategory.exists({ name: registrationFeeName }).session(
+          session,
+        ))
+      )
+        throw new HttpError(409, "Тіркеу ақысы тізімде бар.");
       const [category] = await PaymentCategory.create(
         [{ name, nameKey, amount: data.amount }],
         { session },
@@ -688,7 +732,7 @@ export function createApp() {
         throw new HttpError(400, "Алдымен қатысушыны тізімге қайтарыңыз.");
       const categoryId =
         data.paymentCategoryId ?? before?.paymentCategoryId?.toString() ?? "";
-      const category = categoryId
+      let category = categoryId
         ? await PaymentCategory.findById(categoryId).session(s)
         : null;
       if (categoryId && !category)
@@ -696,6 +740,17 @@ export function createApp() {
           400,
           "Төлем түрі табылмады. Тізімнен қайта таңдаңыз.",
         );
+      const isRegistration =
+        category && registrationFeeName.test(category.name);
+      if (isRegistration) {
+        const registrationCategories = await PaymentCategory.find({
+          name: registrationFeeName,
+        })
+          .sort({ createdAt: 1, _id: 1 })
+          .session(s);
+        category =
+          primaryRegistrationCategory(registrationCategories) ?? category;
+      }
       let fileHash: string | undefined;
       const receiptDocumentId =
         data.receiptDocumentId || before?.receiptDocumentId?.toString();
@@ -806,7 +861,9 @@ export function createApp() {
         ...data,
         participantId,
         paymentKind: category ? "additional" : "membership",
-        paymentCategoryName: category?.name || MEMBERSHIP_PAYMENT_LABEL,
+        paymentCategoryName: isRegistration
+          ? registrationFeeLabel
+          : category?.name || MEMBERSHIP_PAYMENT_LABEL,
         ...(category ? { paymentCategoryId: category._id.toString() } : {}),
         ...(receiptDocumentId ? { receiptDocumentId } : {}),
         ...(fileHash ? { fileHash } : {}),

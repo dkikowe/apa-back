@@ -8,7 +8,6 @@ import { backfillRegistrationNumbers } from "./registration-numbers.js";
 import {
   AGE_LABELS,
   dateSchema,
-  paymentCategoryLabel,
   STATUS_LABELS,
   missingParticipantFields,
   validIdentityIssuer,
@@ -36,6 +35,11 @@ import {
   compactRowLines,
   prepareCompactLayout,
 } from "./provincial-sheet-layout.js";
+import {
+  registrationFeeLabel,
+  registrationFeeName,
+  paymentCategoryDisplay,
+} from "./registration-fee.js";
 import {
   countParticipant,
   districtCounts,
@@ -210,94 +214,118 @@ const reportPersonProjection = {
 async function reportPayments(
   match: Record<string, unknown>,
   region = "",
+  registrationIds = findRegistrationCategoryIds(),
 ): Promise<ReportPayment[]> {
-  return Payment.aggregate<ReportPayment>([
-    { $match: { ...match, voidedAt: null } },
-    { $sort: { paymentDate: -1, paymentTime: -1, createdAt: -1, _id: -1 } },
-    {
-      $lookup: {
-        from: Participant.collection.name,
-        localField: "participantId",
-        foreignField: "_id",
-        pipeline: [
-          {
-            $project: reportPersonProjection,
-          },
-        ],
-        as: "person",
-      },
-    },
-    { $set: { person: { $arrayElemAt: ["$person", 0] } } },
-    ...(region
-      ? [{ $match: { "person.region": region, "person.deletedAt": null } }]
-      : []),
-    {
-      $project: {
-        participantId: 1,
-        // Keep the ledger entry and its region filter while omitting hidden profile details.
-        person: {
-          $cond: [
-            { $ifNull: ["$person.siteHiddenAt", false] },
-            { siteHiddenAt: "$person.siteHiddenAt" },
-            "$person",
+  const [rows, ids] = await Promise.all([
+    Payment.aggregate<ReportPayment>([
+      { $match: { ...match, voidedAt: null } },
+      { $sort: { paymentDate: -1, paymentTime: -1, createdAt: -1, _id: -1 } },
+      {
+        $lookup: {
+          from: Participant.collection.name,
+          localField: "participantId",
+          foreignField: "_id",
+          pipeline: [
+            {
+              $project: reportPersonProjection,
+            },
           ],
+          as: "person",
         },
-        year: 1,
-        amount: 1,
-        paymentKind: 1,
-        paymentCategoryName: 1,
-        paymentCategoryId: 1,
-        paymentDate: 1,
-        paymentTime: 1,
-        receiptNumber: 1,
-        payerName: 1,
-        recipientName: 1,
-        receiptType: 1,
-        method: 1,
       },
-    },
+      { $set: { person: { $arrayElemAt: ["$person", 0] } } },
+      ...(region
+        ? [{ $match: { "person.region": region, "person.deletedAt": null } }]
+        : []),
+      {
+        $project: {
+          participantId: 1,
+          // Keep the ledger entry and its region filter while omitting hidden profile details.
+          person: {
+            $cond: [
+              { $ifNull: ["$person.siteHiddenAt", false] },
+              { siteHiddenAt: "$person.siteHiddenAt" },
+              "$person",
+            ],
+          },
+          year: 1,
+          amount: 1,
+          paymentKind: 1,
+          paymentCategoryName: 1,
+          paymentCategoryId: 1,
+          paymentDate: 1,
+          paymentTime: 1,
+          receiptNumber: 1,
+          payerName: 1,
+          recipientName: 1,
+          receiptType: 1,
+          method: 1,
+        },
+      },
+    ]),
+    registrationIds,
   ]);
+  const registrationKeys = new Set(ids.map(String));
+  for (const row of rows) {
+    if (paymentCategoryDisplay(row, registrationKeys) === registrationFeeLabel)
+      row.paymentCategoryName = registrationFeeLabel;
+  }
+  return rows;
 }
 type RosterType = "awards" | "urshyk" | "international";
 
 const nativeName = {
   header: "Аты-жөні (құжат бойынша)",
   key: "name",
-  width: 39,
+  width: 25,
 };
 const documentColumns: ReportColumn[] = [
-  { ...nativeName, width: 48 },
-  { header: "Туған күні", key: "birthDate", width: 18 },
-  { header: "Жынысы", key: "sex", width: 26 },
-  { header: "Азаматтығы", key: "citizenship", width: 25 },
-  { header: "Туған жері", key: "birthplace", width: 35 },
-  { header: "Куәлік нөмірі", key: "documentNumber", width: 20 },
-  { header: "Кім берді", key: "issuedBy", width: 43 },
-  { header: "Жарамдылық мерзімі", key: "validity", width: 31 },
+  nativeName,
+  { header: "Туған күні", key: "birthDate", width: 12 },
+  { header: "Жынысы", key: "sex", width: 10 },
+  { header: "Азаматтығы", key: "citizenship", width: 15 },
+  { header: "Туған жері", key: "birthplace", width: 18 },
+  { header: "Куәлік нөмірі", key: "documentNumber", width: 13 },
+  { header: "Кім берді", key: "issuedBy", width: 20 },
+  { header: "Жарамдылық мерзімі", key: "validity", width: 15 },
 ];
 const republicanAmountColumns = [
-  { header: "Мүшелік жарна, ₸", key: "membership", width: 23, money: true },
-  { header: "Тіркеу ақысы, ₸", key: "registration", width: 22, money: true },
-  { header: "Барлығы, ₸", key: "total", width: 22, money: true },
+  { header: "Мүшелік жарна, ₸", key: "membership", width: 13, money: true },
+  { header: "Тіркеу ақысы, ₸", key: "registration", width: 13, money: true },
+  { header: "Барлығы, ₸", key: "total", width: 12, money: true },
 ] as const;
 const rosterColumns: Record<RosterType, ReportColumn[]> = {
   awards: [
     nativeName,
-    { header: "Аймақ", key: "region", width: 40 },
-    { header: "Елді мекен", key: "village", width: 27 },
+    { header: "Аймақ", key: "region", width: 25 },
+    { header: "Елді мекен", key: "village", width: 18 },
   ],
   urshyk: [...documentColumns, ...republicanAmountColumns],
   international: documentColumns,
 };
 
-// Monetary amounts are stored in tiyn. Scope by purpose as well as amount:
-// an unrelated 1,600 ₸ payment (such as rent) is not a registration fee.
+function findRegistrationCategoryIds() {
+  return PaymentCategory.distinct("_id", {
+    name: registrationFeeName,
+  }).exec();
+}
+
+function registrationPaymentMatch(ids: unknown[]) {
+  return {
+    $or: [
+      { paymentCategoryName: registrationFeeName },
+      // Older payments may have retained only the category reference.
+      {
+        paymentCategoryName: { $in: [null, ""] },
+        paymentCategoryId: { $in: ids },
+      },
+    ],
+  };
+}
+
+// Match the purpose as well as the amount so 1,600 ₸ for rent stays separate.
 async function republicanPayers(year: number, region: string) {
-  const registrationName =
-    /^\s*(?:1\s*600(?:\s*(?:теңге|тенге|тг\.?|₸))?|тіркел?у\s+(?:ақысы|жарнасы|құны)|регистрационный\s+взнос)\s*$/i;
-  const registrationIds = await PaymentCategory.distinct("_id", {
-    name: registrationName,
-  });
+  const registrationIds = await findRegistrationCategoryIds();
   return Payment.aggregate([
     {
       $match: {
@@ -310,15 +338,8 @@ async function republicanPayers(year: number, region: string) {
           },
           {
             paymentKind: "additional",
+            ...registrationPaymentMatch(registrationIds),
             amount: 160000,
-            $or: [
-              { paymentCategoryName: registrationName },
-              // Older payments may have retained only the category reference.
-              {
-                paymentCategoryName: { $in: [null, ""] },
-                paymentCategoryId: { $in: registrationIds },
-              },
-            ],
           },
         ],
       },
@@ -502,38 +523,50 @@ export async function makeReport(
   }
   if (type === "members") {
     const sheet = startTable(book, "Есеп", heading, f.year, [
-      { header: "Аты-жөні", key: "name", width: 32 },
-      { header: "Латынша аты-жөні", key: "latinName", width: 26 },
-      { header: "Туған күні", key: "birthDate", width: 13 },
-      { header: "Жасы", key: "age", width: 7 },
-      { header: "Жас санаты", key: "ageLabel", width: 17 },
-      { header: "Аймақ", key: "region", width: 25 },
-      { header: "Елді мекен", key: "village", width: 17 },
-      { header: "Телефон", key: "phone", width: 20 },
-      { header: "ЖСН", key: "iin", width: 15 },
-      { header: "Куәлік нөмірі", key: "documentNumber", width: 16 },
-      { header: "Кім берді", key: "issuedBy", width: 23 },
-      { header: "Жарамдылық мерзімі", key: "validityPeriod", width: 26 },
-      { header: "Жыл", key: "year", width: 8 },
-      { header: "Төленді, ₸", key: "totalPaid", width: 13, money: true },
-      { header: "Қалды, ₸", key: "remaining", width: 12, money: true },
-      { header: "Артық төлем, ₸", key: "overpayment", width: 13, money: true },
-      { header: "Мәртебе", key: "status", width: 14 },
-      { header: "Мәліметтер", key: "completeness", width: 14 },
-      { header: "Ескертпе", key: "notes", width: 26 },
+      { header: "Аты-жөні", key: "name", width: 22 },
+      { header: "Латынша аты-жөні", key: "latinName", width: 17 },
+      { header: "Туған күні", key: "birthDate", width: 11 },
+      { header: "Жасы", key: "age", width: 5 },
+      { header: "Жас санаты", key: "ageLabel", width: 11 },
+      { header: "Аймақ", key: "region", width: 16 },
+      { header: "Елді мекен", key: "village", width: 12 },
+      { header: "Телефон", key: "phone", width: 14 },
+      { header: "Жыл", key: "year", width: 6 },
+      { header: "Төленді, ₸", key: "totalPaid", width: 10, money: true },
+      { header: "Қалды, ₸", key: "remaining", width: 10, money: true },
+      { header: "Артық төлем, ₸", key: "overpayment", width: 10, money: true },
+      { header: "Мәртебе", key: "status", width: 10 },
+      { header: "Мәліметтер", key: "completeness", width: 11 },
     ]);
+    const documents = startTable(
+      book,
+      "Құжаттар мен ескертпелер",
+      {
+        title: `${heading.title} · Құжаттар мен ескертпелер`,
+        purpose:
+          "Жеке куәлік деректері негізгі тізімдегі нөмірлерімен берілген.",
+      },
+      f.year,
+      [
+        { header: "Аты-жөні", key: "name", width: 25 },
+        { header: "ЖСН", key: "iin", width: 15 },
+        { header: "Куәлік нөмірі", key: "documentNumber", width: 15 },
+        { header: "Кім берді", key: "issuedBy", width: 22 },
+        { header: "Жарамдылық мерзімі", key: "validityPeriod", width: 16 },
+        { header: "Ескертпе", key: "notes", width: 35 },
+      ],
+    );
     const regions = new Map<string, RegionCounts>();
     let count = 0;
     for await (const row of Participant.aggregate(memberPipeline(f)).cursor()) {
+      const name = reportName(documentName(row));
       sheet.addRow({
         ...row,
-        name: reportName(documentName(row)),
+        name,
         latinName: [row.lastNameLatin, row.firstNameLatin]
           .filter(Boolean)
           .join(" ")
           .toUpperCase(),
-        issuedBy: reportDocumentText(row.issuedBy ?? ""),
-        validityPeriod: validityPeriod(row.issueDate, row.expiryDate),
         region: reportRegion(row.region),
         village: reportName(row.village ?? ""),
         completeness: missingParticipantFields(row).length
@@ -549,11 +582,21 @@ export async function makeReport(
             : AGE_LABELS[row.ageGroup],
         status: STATUS_LABELS[row.status as keyof typeof STATUS_LABELS],
       });
+      documents.addRow({
+        name,
+        iin: row.iin,
+        documentNumber: row.documentNumber,
+        issuedBy: reportDocumentText(row.issuedBy ?? ""),
+        validityPeriod: validityPeriod(row.issueDate, row.expiryDate),
+        notes: row.notes,
+      });
       countParticipant(regions, row.region || "", row.ageGroup ?? null);
       count++;
     }
     showParticipantCount(sheet, count);
     finishCompactReport(sheet);
+    showParticipantCount(documents, count);
+    finishCompactReport(documents);
     const breakdown = startTable(
       book,
       "Аймақ пен жас",
@@ -563,14 +606,14 @@ export async function makeReport(
       },
       f.year,
       [
-        { header: "Аймақ", key: "region", width: 32 },
+        { header: "Аймақ", key: "region", width: 23 },
         ...AGE_LABELS.map((header, index) => ({
           header,
           key: `age${index}`,
           width: 15,
         })),
-        { header: "Жасы көрсетілмеген", key: "unknownAge", width: 16 },
-        { header: "Барлығы", key: "total", width: 12 },
+        { header: "Жасы көрсетілмеген", key: "unknownAge", width: 13 },
+        { header: "Барлығы", key: "total", width: 11 },
       ],
     );
     for (const entry of districtCounts(regions)) {
@@ -590,6 +633,8 @@ export async function makeReport(
     if (!byRegion) await backfillRegistrationNumbers();
     const dateRange = { $gte: `${f.year}-01-01`, $lt: `${f.year + 1}-01-01` };
     const region = byRegion ? f.region : "";
+    const registrationIds = findRegistrationCategoryIds();
+    const isRegistration = category && registrationFeeName.test(category.name);
     const [people, payments, otherIncome, configuredCategories] =
       await Promise.all([
         Participant.find({
@@ -607,12 +652,15 @@ export async function makeReport(
               ? {
                   paymentKind: "additional",
                   ...(category
-                    ? { paymentCategoryId: new Types.ObjectId(category.id) }
+                    ? isRegistration
+                      ? registrationPaymentMatch(await registrationIds)
+                      : { paymentCategoryId: new Types.ObjectId(category.id) }
                     : {}),
                 }
               : {}),
           },
           region,
+          registrationIds,
         ),
         !byRegion
           ? Finance.find({ type: "income", voidedAt: null, date: dateRange })
@@ -624,7 +672,7 @@ export async function makeReport(
       ]);
     if (byRegion)
       heading.purpose += category
-        ? ` Төлем түрі — ${category.name}.`
+        ? ` Төлем түрі — ${isRegistration ? registrationFeeLabel : category.name}.`
         : " Барлық қосымша төлем түрлері қамтылған.";
     addPaymentTables(book, heading, f.year, payments, {
       people,
@@ -660,8 +708,8 @@ export async function makeReport(
   } else if (type === "financial") {
     const summary = await financialSummary(f.year);
     const sheet = startTable(book, "Есеп", heading, f.year, [
-      { header: "Көрсеткіш", key: "label", width: 30 },
-      { header: "Сома, ₸", key: "amount", width: 18, money: true },
+      { header: "Көрсеткіш", key: "label", width: 28 },
+      { header: "Сома, ₸", key: "amount", width: 14, money: true },
     ]);
     for (const [key, label] of Object.entries({
       membership: "Мүшелік жарналар",
@@ -675,10 +723,10 @@ export async function makeReport(
     finishCompactReport(sheet);
   } else {
     const sheet = startTable(book, "Есеп", heading, f.year, [
-      { header: "Күні мен уақыты (Астана)", key: "date", width: 25 },
-      { header: "Санат", key: "category", width: 28 },
-      { header: "Сома, ₸", key: "amount", width: 20, money: true },
-      { header: "Түсініктеме", key: "description", width: 34 },
+      { header: "Күні мен уақыты (Астана)", key: "date", width: 20 },
+      { header: "Санат", key: "category", width: 21 },
+      { header: "Сома, ₸", key: "amount", width: 14, money: true },
+      { header: "Түсініктеме", key: "description", width: 37 },
     ]);
     const dateRange = { $gte: `${f.year}-01-01`, $lt: `${f.year + 1}-01-01` };
     const manual = await Finance.find({
@@ -694,15 +742,16 @@ export async function makeReport(
       amount: row.amount || 0,
     }));
     if (type === "income") {
-      const received = await Payment.find({
-        voidedAt: null,
-        paymentDate: dateRange,
-      }).lean();
+      const [received, ids] = await Promise.all([
+        Payment.find({ voidedAt: null, paymentDate: dateRange }).lean(),
+        findRegistrationCategoryIds(),
+      ]);
+      const registrationKeys = new Set(ids.map(String));
       for (const row of received)
         entries.push({
           day: row.paymentDate || "",
           time: row.paymentTime || "",
-          category: paymentCategoryLabel(row),
+          category: paymentCategoryDisplay(row, registrationKeys),
           description: row.recipientName,
           amount: row.amount || 0,
         });

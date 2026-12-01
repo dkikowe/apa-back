@@ -70,12 +70,11 @@ it("keeps short provincial rows compact while preserving wrapped text, long paym
   )!;
   expect(short.getCell(col("Аты-жөні (құжат бойынша)")).font).toMatchObject({
     name: "Calibri",
-    size: 13,
+    size: 12,
   });
   const height = (row: ExcelJS.Row) =>
     row.height ?? sheet.properties.defaultRowHeight;
-  expect(height(short)).toBeGreaterThanOrEqual(19);
-  expect(height(short)).toBeLessThanOrEqual(24);
+  expect(height(short)).toBe(30);
   expect(short.getCell(col("Мүшелік жарна (6 500 ₸)")).text).toBe(
     "6\u202f500 ₸ · 01.10.2026 10:15",
   );

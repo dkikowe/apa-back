@@ -2,7 +2,9 @@ import ExcelJS from "exceljs";
 import {
   compactRowHeight,
   compactRowLines,
+  printTable,
   prepareCompactLayout,
+  tableFontSize,
 } from "./provincial-sheet-layout.js";
 import {
   AGE_LABELS,
@@ -11,9 +13,13 @@ import {
   MEMBERSHIP_PAYMENT_LABEL,
   money,
   RECEIPT_TYPES,
-  paymentCategoryLabel,
 } from "../../shared/domain.js";
 import { regionLabel } from "../../shared/locations.js";
+import {
+  registrationFeeLabel,
+  paymentCategoryDisplayName,
+  paymentCategoryDisplay,
+} from "./registration-fee.js";
 
 export type ReportColumn = {
   header: string;
@@ -27,7 +33,7 @@ const tengeFormat = "#,##0.00";
 const ordinalColumn: ReportColumn = {
   header: "№",
   key: "rowNumber",
-  width: 6.5,
+  width: 4.5,
 };
 export const kkCollator = new Intl.Collator("kk", { numeric: true });
 
@@ -50,7 +56,7 @@ export function startTable(
     key,
     width,
     style: {
-      font: { name: "Calibri", size: 13 },
+      font: { name: "Calibri", size: tableFontSize },
       alignment: { vertical: "middle", wrapText: true },
       ...(money ? { numFmt: tengeFormat } : {}),
     },
@@ -58,18 +64,16 @@ export function startTable(
   sheet.addRow([`${heading.title} · ${year} жыл`]);
   sheet.addRow([heading.purpose]);
   for (const n of [1, 2]) sheet.mergeCells(n, 1, n, tableColumns.length);
-  sheet.getRow(1).height = 35;
   sheet.getCell("A1").font = {
     name: "Calibri",
-    size: 19,
+    size: 16,
     bold: true,
     color: { argb: "FF173F35" },
   };
-  sheet.getRow(2).height = 36;
   sheet.getCell("A2").alignment = { vertical: "middle", wrapText: true };
   sheet.getCell("A2").font = {
     name: "Calibri",
-    size: 13,
+    size: 11,
     color: { argb: "FF344E45" },
   };
   if (totals.length) {
@@ -78,18 +82,16 @@ export function startTable(
       ...Array(offset).fill(null),
       ...totals.flatMap(({ label, amount }) => [label, amount / 100]),
     ]);
-    line.height = incomeByType.length ? 57 : 44;
     line.eachCell((cell, column) => {
       cell.font = {
         name: "Calibri",
-        size: 14,
+        size: 11,
         bold: true,
         color: { argb: "FF173F35" },
       };
       cell.alignment = {
         wrapText: true,
         vertical: "middle",
-        ...(incomeByType.length ? { indent: 1 } : {}),
       };
       if ((column - offset) % 2 === 0) cell.numFmt = tengeFormat;
     });
@@ -97,28 +99,20 @@ export function startTable(
   if (incomeByType.length) {
     const title = sheet.addRow([null, "Кіріс түрі бойынша, ₸"]);
     sheet.mergeCells(title.number, 2, title.number, 5);
-    title.height = 27;
-    title.getCell(2).font = { name: "Calibri", size: 14, bold: true };
+    title.getCell(2).font = { name: "Calibri", size: 11, bold: true };
     for (let i = 0; i < incomeByType.length; i += 2) {
       const pair = incomeByType.slice(i, i + 2);
       const line = sheet.addRow([
         null,
         ...pair.flatMap(({ label, amount }) => [label, amount / 100]),
       ]);
-      line.height = Math.max(
-        26,
-        ...pair.map(
-          ({ label }, index) =>
-            22 * Math.ceil(label.length / (index ? 17 : 29)),
-        ),
-      );
       pair.forEach((_, index) => {
         const labelCell = line.getCell(2 + 2 * index);
         const amountCell = line.getCell(3 + 2 * index);
         amountCell.numFmt = tengeFormat;
-        amountCell.font = { name: "Calibri", size: 13, bold: true };
+        labelCell.font = { name: "Calibri", size: 11 };
+        amountCell.font = { name: "Calibri", size: 11, bold: true };
         for (const cell of [labelCell, amountCell]) {
-          cell.alignment = { ...cell.alignment, indent: 1 };
           cell.fill = {
             type: "pattern",
             pattern: "solid",
@@ -130,11 +124,10 @@ export function startTable(
   }
   const headers = sheet.addRow(tableColumns.map((c) => c.header));
   const headerRow = headers.number;
-  headers.height = 45;
   headers.eachCell((cell) => {
     cell.font = {
       name: "Calibri",
-      size: 13,
+      size: 11,
       bold: true,
       color: { argb: "FFFFFFFF" },
     };
@@ -150,15 +143,8 @@ export function startTable(
   sheet.views = freeze
     ? [{ state: "frozen", ySplit: headerRow, showGridLines: true }]
     : [{ state: "normal", showGridLines: true }];
-  sheet.pageSetup = {
-    orientation: "landscape",
-    paperSize: 9,
-    fitToPage: true,
-    fitToWidth: 1,
-    fitToHeight: 0,
-    printTitlesRow: `${freeze ? 1 : headerRow}:${headerRow}`,
-  };
-  sheet.properties.defaultRowHeight = 21;
+  sheet.pageSetup.printTitlesRow = `${headerRow}:${headerRow}`;
+  sheet.properties.defaultRowHeight = compactRowHeight(1);
   return sheet;
 }
 
@@ -169,7 +155,7 @@ export function finishTable(sheet: ExcelJS.Worksheet) {
   if (firstColumn.key === ordinalColumn.key) {
     firstColumn.width = Math.max(
       ordinalColumn.width,
-      String(rowCount - headerRow).length + 2,
+      String(rowCount - headerRow).length + 1.5,
     );
     for (let number = headerRow + 1; number <= rowCount; number++) {
       const cell = sheet.getCell(number, 1);
@@ -181,6 +167,7 @@ export function finishTable(sheet: ExcelJS.Worksheet) {
     from: { row: headerRow, column: 1 },
     to: { row: Math.max(headerRow, rowCount), column: sheet.columnCount },
   };
+  printTable(sheet, headerRow);
 }
 
 // Excel stores local calendar values without a timezone. Preserve the printed
@@ -282,9 +269,16 @@ function visibleRegistrationNumber(person?: ParticipantInfo) {
     : (person?.registrationNumber ?? null);
 }
 function purposeKey(p: ReportPayment) {
+  const label = paymentCategoryDisplay(p);
   return p.paymentKind === "additional"
-    ? `additional:${p.paymentCategoryId ?? paymentCategoryLabel(p)}`
+    ? additionalPurposeKey(label, p.paymentCategoryId)
     : "membership";
+}
+
+function additionalPurposeKey(label: string, id?: unknown) {
+  return label === registrationFeeLabel
+    ? "additional:registration-fee"
+    : `additional:${id ?? label}`;
 }
 
 export type ReportCategory = { id: string; name: string };
@@ -304,7 +298,7 @@ type RegionalReport = {
 const registrationNumberColumn = {
   header: "№",
   key: "registrationNumber",
-  width: 10,
+  width: 5,
 };
 
 function provincialIncomeBreakdown(
@@ -321,7 +315,8 @@ function provincialIncomeBreakdown(
     else grouped.set(key, { label: display, amount });
   }
   collect(MEMBERSHIP_PAYMENT_LABEL, 0);
-  for (const name of regional.configuredCategories || []) collect(name, 0);
+  for (const name of regional.configuredCategories || [])
+    collect(paymentCategoryDisplayName(name), 0);
   for (const [key, label] of purposes)
     collect(label, categoryAmounts.get(key) || 0);
   for (const entry of regional.otherIncome || [])
@@ -380,19 +375,24 @@ function fillProvincialPayments(
     const description = prefix + provincialPaymentText(payment);
     const sender =
       prefix + (payment.payerName?.trim().replace(/\s+/g, " ") || "—");
+    const printedRecipient = payment.recipientName?.trim().replace(/\s+/g, " ");
     const recipient =
-      prefix + (payment.recipientName?.trim().replace(/\s+/g, " ") || "—");
+      prefix +
+      (printedRecipient &&
+      /ремесленников.*(?:urshyk|ұршық)/iu.test(printedRecipient)
+        ? "ОО «Ұршық»"
+        : printedRecipient || "—");
     const additions = [
       [purposeKey(payment), description],
       ["sender", sender],
       ["recipient", recipient],
     ].map(([key, value]) => ({ key, value, height: countLines(key, value) }));
     // A single Excel row can be at most 409 points. Continue the payment
-    // history before a cell would exceed 23 lines at the retained 13 pt font.
+    // history before a cell would exceed the maximum printable row height.
     if (
       lines.size &&
       additions.some(
-        ({ key, height }) => (usedLines.get(key) ?? 0) + height > 23,
+        ({ key, height }) => (usedLines.get(key) ?? 0) + height > 25,
       )
     ) {
       finishRow();
@@ -419,8 +419,10 @@ export function addPaymentTables(
     personName(person, !district);
   const purposes = new Map<string, string>();
   if (!regional?.byRegion) purposes.set("membership", MEMBERSHIP_PAYMENT_LABEL);
-  if (regional?.category)
-    purposes.set(`additional:${regional.category.id}`, regional.category.name);
+  if (regional?.category) {
+    const name = paymentCategoryDisplayName(regional.category.name);
+    purposes.set(additionalPurposeKey(name, regional.category.id), name);
+  }
   const people = new Map<
     string,
     {
@@ -438,20 +440,15 @@ export function addPaymentTables(
   for (const p of payments) {
     const id = String(p.participantId),
       key = purposeKey(p);
-    if (!purposes.has(key)) purposes.set(key, paymentCategoryLabel(p));
+    if (!purposes.has(key)) purposes.set(key, paymentCategoryDisplay(p));
     const account = people.get(id) ?? {
       person: p.person,
       latest: p,
       sums: new Map<string, number>(),
     };
     account.latest ??= p;
-    if (provincial) {
-      (account.receipts ??= []).push(p);
-      categoryAmounts.set(
-        key,
-        (categoryAmounts.get(key) || 0) + (p.amount || 0),
-      );
-    }
+    if (provincial) (account.receipts ??= []).push(p);
+    categoryAmounts.set(key, (categoryAmounts.get(key) || 0) + (p.amount || 0));
     received += p.amount || 0;
     if (
       provincial &&
@@ -499,8 +496,8 @@ export function addPaymentTables(
       ]
     : [{ label: "Төлемдер жиыны, ₸", amount: received }];
   const areaColumns = [
-    { header: "Аймақ", key: "region", width: 26 },
-    { header: "Елді мекен", key: "village", width: 17 },
+    { header: "Аймақ", key: "region", width: 16 },
+    { header: "Елді мекен", key: "village", width: 12 },
   ];
   const categoryColumns = categories.map(([key, label]) => ({
     header:
@@ -508,7 +505,7 @@ export function addPaymentTables(
         ? "Мүшелік жарна (6 500 ₸)"
         : `${label}, ₸`,
     key,
-    width: provincial ? 32 : 17,
+    width: provincial ? (key === "membership" ? 22 : 19) : 12,
     money: !provincial,
   }));
   const summary = startTable(
@@ -517,25 +514,25 @@ export function addPaymentTables(
     heading,
     year,
     [
-      ...(provincial ? [{ ...registrationNumberColumn, width: 6.5 }] : []),
+      ...(provincial ? [registrationNumberColumn] : []),
       {
         header: regional ? "Аты-жөні (құжат бойынша)" : "Қатысушы",
         key: "name",
-        width: 30,
+        width: 23,
       },
       ...(provincial
         ? [
-            { header: "Туған күні", key: "birthDate", width: 14 },
-            { header: "Телефон", key: "phone", width: 20 },
-            { header: "Жасы", key: "age", width: 8 },
-            { header: "Жас санаты", key: "ageGroup", width: 18 },
-            { ...areaColumns[0], width: 26 },
+            { header: "Туған күні", key: "birthDate", width: 12 },
+            { header: "Телефон", key: "phone", width: 15 },
+            { header: "Жасы", key: "age", width: 6 },
+            { header: "Жас санаты", key: "ageGroup", width: 13 },
+            areaColumns[0],
           ]
         : regional
           ? [
-              { header: "Телефон", key: "phone", width: 20 },
-              { header: "Туған күні", key: "birthDate", width: 14 },
-              { header: "Жас санаты", key: "ageGroup", width: 18 },
+              { header: "Телефон", key: "phone", width: 15 },
+              { header: "Туған күні", key: "birthDate", width: 12 },
+              { header: "Жас санаты", key: "ageGroup", width: 13 },
             ]
           : []),
       ...(!provincial
@@ -544,7 +541,7 @@ export function addPaymentTables(
             {
               header: "Соңғы чек күні мен уақыты (Астана)",
               key: "latest",
-              width: 23,
+              width: 20,
             },
           ]
         : []),
@@ -552,14 +549,14 @@ export function addPaymentTables(
       {
         header: "Барлығы, ₸",
         key: "total",
-        width: 15,
+        width: 12,
         money: true,
       },
       ...(provincial
         ? [
-            { header: "Жіберуші", key: "sender", width: 21 },
-            { header: "Алушы", key: "recipient", width: 45 },
-            { ...areaColumns[1], width: 17 },
+            { header: "Жіберуші", key: "sender", width: 14 },
+            { header: "Алушы", key: "recipient", width: 15 },
+            areaColumns[1],
           ]
         : []),
     ],
@@ -599,7 +596,7 @@ export function addPaymentTables(
     ).length,
   );
   const countLines = prepareCompactLayout(summary, {
-    incomeBreakdown: provincial,
+    mergedSummaryRow: provincial ? 4 : undefined,
     largestNumber: provincial
       ? accounts.reduce(
           (max, a) => Math.max(max, visibleRegistrationNumber(a.person) ?? 0),
@@ -610,7 +607,10 @@ export function addPaymentTables(
       total: received / 100,
       ...(!provincial
         ? Object.fromEntries(
-            categoryColumns.map(({ key }) => [key, received / 100]),
+            categoryColumns.map(({ key }) => [
+              key,
+              (categoryAmounts.get(key) || 0) / 100,
+            ]),
           )
         : {}),
     },
@@ -674,29 +674,29 @@ export function addPaymentTables(
     year,
     [
       ...(provincial ? [registrationNumberColumn] : []),
-      { header: "Қатысушы", key: "name", width: 30 },
+      { header: "Қатысушы", key: "name", width: 22 },
       ...(provincial
         ? [
             {
               header: "Сома, күні мен уақыты (Астана)",
               key: "payment",
-              width: 34,
+              width: 21,
             },
           ]
         : [
             {
               header: "Чек күні мен уақыты (Астана)",
               key: "paidAt",
-              width: 23,
+              width: 20,
             },
           ]),
-      { header: "Төлем мақсаты", key: "purpose", width: 21 },
+      { header: "Төлем мақсаты", key: "purpose", width: 15 },
       ...(!provincial
         ? [
             {
               header: "Сома, ₸",
               key: "amount",
-              width: 15,
+              width: 12,
               money: true,
             },
           ]
@@ -704,17 +704,17 @@ export function addPaymentTables(
       {
         header: provincial ? "Жіберуші" : "Төлеген адам",
         key: "payerName",
-        width: 23,
+        width: 16,
       },
-      { header: "Алушы", key: "recipientName", width: 34 },
-      { header: "Чек нөмірі", key: "receiptNumber", width: 23 },
-      { header: "Төлем тәсілі", key: "method", width: 17 },
+      { header: "Алушы", key: "recipientName", width: 22 },
+      { header: "Чек нөмірі", key: "receiptNumber", width: 22 },
+      { header: "Төлем тәсілі", key: "method", width: 12 },
       {
         header: "Чек түрі",
         key: "receiptTypeLabel",
-        width: 22,
+        width: 13,
       },
-      { header: "Жарна жылы", key: "year", width: 12 },
+      { header: "Жарна жылы", key: "year", width: 8 },
     ],
   );
   const detailLines = prepareCompactLayout(details, {
@@ -732,7 +732,7 @@ export function addPaymentTables(
     const row = details.addRow({
       ...p,
       name: accountName(p.person),
-      purpose: paymentCategoryLabel(p),
+      purpose: paymentCategoryDisplay(p),
       receiptTypeLabel:
         RECEIPT_TYPES[p.receiptType as keyof typeof RECEIPT_TYPES] || "",
       ...(provincial
@@ -759,9 +759,9 @@ export function addPaymentTables(
       },
       year,
       [
-        { header: "Сомасы мен күні", key: "datedAmount", width: 36 },
-        { header: "Санат", key: "category", width: 36 },
-        { header: "Түсініктеме", key: "description", width: 55 },
+        { header: "Сомасы мен күні", key: "datedAmount", width: 23 },
+        { header: "Санат", key: "category", width: 21 },
+        { header: "Түсініктеме", key: "description", width: 43 },
       ],
     );
     const incomeLines = prepareCompactLayout(sheet);

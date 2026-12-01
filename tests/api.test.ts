@@ -871,6 +871,8 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
     await book.xlsx.load(template.body);
     expect(book.worksheets[0].rowCount).toBe(1);
     expect(book.worksheets[0].getRow(1).values).toContain("Куәлік нөмірі");
+    expect(book.worksheets[0].pageSetup.printTitlesRow).toBe("1:1");
+    expect(book.worksheets[1].pageSetup.orientation).toBe("portrait");
   });
 
   it("detects a title row and a second worksheet, and accepts an explicit shared payment date", async () => {
@@ -3044,6 +3046,14 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
         expect(sheet.getCell("A2").text.length).toBeGreaterThan(15);
         const view = sheet.views[0];
         const header = tableHeader(sheet);
+        expect(sheet.pageSetup).toMatchObject({
+          paperSize: 9,
+          fitToPage: true,
+          fitToWidth: 1,
+          fitToHeight: 0,
+          printTitlesRow: `${header}:${header}`,
+          printArea: `A1:${sheet.getCell(sheet.rowCount, sheet.columnCount).address}`,
+        });
         expect(sheet.getRow(header).values).toContain("№");
         expect(
           (sheet.getRow(header).values as ExcelJS.CellValue[]).filter(
@@ -3435,7 +3445,7 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
         amount: 160000,
       },
       {
-        name: "1600 тенге",
+        name: "1600тг",
         nameKey: "urshyk-test-fixed-registration",
         amount: 160000,
       },
@@ -3445,6 +3455,28 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       { ...common, firstName: "Жасырылған", siteHiddenAt: new Date() },
       { ...common, firstName: "Жойылған", deletedAt: new Date() },
     ]);
+    const registrationCatalog = (await agent.get("/api/payment-categories"))
+      .body.items;
+    expect(
+      registrationCatalog.filter(
+        ({ name }: { name: string }) =>
+          name === "Тіркеу ақысы" || name === fixedRegistration.name,
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        _id: registration.id,
+        name: "Тіркеу ақысы",
+        amount: 160000,
+      }),
+    ]);
+    expect(
+      (
+        await post("/api/payment-categories", {
+          name: "1600 тиркеу акысы",
+          amount: 160000,
+        })
+      ).status,
+    ).toBe(409);
     const signup = {
       ...payment,
       amount: 160000,
@@ -3454,12 +3486,17 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
     };
     await Payment.create([
       signup,
-      { ...signup, participantId: c._id, paymentDate: "2044-01-01" },
+      {
+        ...signup,
+        participantId: c._id,
+        paymentCategoryName: "1600 тиркеу акысы",
+        paymentDate: "2044-01-01",
+      },
       {
         ...signup,
         participantId: c._id,
         paymentCategoryId: fixedRegistration._id,
-        // A legacy payment kept only the reference to its "1600 тенге" category.
+        // A legacy payment kept only the reference to its "1600тг" category.
         paymentCategoryName: "",
         paymentDate: "2044-12-31",
       },
@@ -3513,6 +3550,21 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       return rows;
     }
     const resultingRows = await republican("", [19487, 4800, 24287]);
+    const group = (await agent.get(`/api/participants/${c.id}?year=${year}`))
+      .body.payments;
+    expect(
+      group.filter(
+        ({ paymentCategoryId }: { paymentCategoryId: string }) =>
+          paymentCategoryId === registration.id,
+      ),
+    ).toEqual(
+      Array(2).fill(
+        expect.objectContaining({
+          paymentCategoryName: "Тіркеу ақысы",
+          amount: 160000,
+        }),
+      ),
+    );
     expect(resultingRows).toHaveLength(3);
     const memberA = resultingRows.find(
       (r) => r["Куәлік нөмірі"] === a.documentNumber,
@@ -3549,6 +3601,24 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       }),
     ]);
     expect(await republican("Қарақия ауданы", [0, 0, 0])).toEqual([]);
+    for (const category of [registration, fixedRegistration]) {
+      const book = await exportBook(
+        "mangystau-district",
+        "&region=" +
+          encodeURIComponent("Ақтау") +
+          "&paymentCategoryId=" +
+          category.id,
+      );
+      expect(records(book.worksheets[0])).toContainEqual(
+        expect.objectContaining({
+          "Аты-жөні (құжат бойынша)": "Есепсынақ Әсел Қызы",
+          "Тіркеу ақысы, ₸": 3200,
+        }),
+      );
+      expect(
+        records(book.worksheets[1]).map((row) => row["Төлем мақсаты"]),
+      ).toEqual(["Тіркеу ақысы", "Тіркеу ақысы"]);
+    }
     for (const type of [
       "members",
       "payments",

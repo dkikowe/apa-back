@@ -14,6 +14,7 @@ import {
 } from "../../shared/domain.js";
 import { normalizeParticipant } from "./members.js";
 import { regionLabel } from "../../shared/locations.js";
+import { printTable, tableFontSize } from "./provincial-sheet-layout.js";
 
 export const IMPORT_COLUMNS = {
   notes: ["Ескертпе", "Примечание", "notes"],
@@ -615,13 +616,32 @@ export async function importTemplate() {
   const sheet = book.addWorksheet("Қатысушылар");
   sheet.columns = Object.entries(IMPORT_COLUMNS)
     .filter(([k]) => k !== "fullName")
-    .map(([key, names]) => ({ header: names[0], key, width: 24 }));
-  sheet.getRow(1).font = { bold: true, size: 14 };
+    .map(([key, names]) => ({
+      header: names[0],
+      key,
+      width: key === "year" ? 6 : key === "validityPeriod" ? 17 : 12,
+      style: {
+        font: { name: "Calibri", size: tableFontSize },
+        alignment: { vertical: "middle", wrapText: true },
+      },
+    }));
+  const header = sheet.getRow(1);
+  header.font = { name: "Calibri", bold: true, size: 11 };
+  header.height = 50;
   sheet.views = [{ state: "frozen", ySplit: 1 }];
   for (const key of ["iin", "documentNumber", "phone"])
     sheet.getColumn(key).numFmt = "@";
+  printTable(sheet, 1);
   const help = book.addWorksheet("Нұсқаулық");
-  help.getColumn(1).width = 110;
+  help.columns = [
+    {
+      width: 96,
+      style: {
+        font: { name: "Calibri", size: tableFontSize },
+        alignment: { vertical: "middle", wrapText: true },
+      },
+    },
+  ];
   [
     "Қатысушыны қосу үшін аты-жөні, телефоны немесе құжат нөмірі қажет.",
     "Күн пішімі: КК.АА.ЖЖЖЖ немесе Excel күні.",
@@ -629,6 +649,9 @@ export async function importTemplate() {
     "Төлемге қажетті бағандар: «Төленді, ₸», «Жыл», «Төлем күні».",
     "Қайталанған адам жаңадан қосылмайды. Бұрынғы мәліметтер өзгермейді.",
     "Аймақтар: " + REGIONS.join(", "),
-  ].forEach((text) => help.addRow([text]));
+  ].forEach((text, index, lines) => {
+    help.addRow([text]).height = index === lines.length - 1 ? 52 : 19;
+  });
+  printTable(help);
   return book.xlsx.writeBuffer();
 }
