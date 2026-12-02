@@ -42,6 +42,7 @@ export function prepareCompactLayout(
     mergedSummaryRow?: number;
     largestNumber?: number;
     moneyWidths?: Record<string, number>;
+    bodyLineLimits?: Record<string, 1 | 2>;
   } = {},
 ) {
   const context = createCanvas(1, 1).getContext("2d");
@@ -77,6 +78,27 @@ export function prepareCompactLayout(
     return lines;
   }
 
+  function fitLines(column: ExcelJS.Column, text: string, limit: 1 | 2) {
+    const paragraphs = text.split("\n");
+    if (paragraphs.length >= limit) {
+      for (const line of paragraphs) ensureWidth(column, line);
+      return;
+    }
+    const currentWidth = column.width ?? 10;
+    if (lineCount(currentWidth, text) <= limit) return;
+    let low = Math.ceil(currentWidth);
+    let high = Math.max(
+      low,
+      Math.ceil((widthOf(text) + 8) / excelWidthInPixels),
+    );
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (lineCount(middle, text) <= limit) high = middle;
+      else low = middle + 1;
+    }
+    column.width = low + 0.5;
+  }
+
   const headerRow = Number(sheet.pageSetup.printTitlesRow?.split(":").at(-1));
   selectFont(tableFontSize);
   if (options.largestNumber !== undefined)
@@ -88,8 +110,16 @@ export function prepareCompactLayout(
     ensureWidth(sheet.getColumn(key), currency.format(value));
   for (let n = headerRow + 1; n <= sheet.rowCount; n++) {
     sheet.getRow(n).eachCell((cell, index) => {
+      const column = sheet.getColumn(index);
       if (typeof cell.value === "number" && cell.numFmt === "#,##0.00")
-        ensureWidth(sheet.getColumn(index), currency.format(cell.value));
+        ensureWidth(column, currency.format(cell.value));
+      const key = column.key;
+      const limit = key ? options.bodyLineLimits?.[key] : undefined;
+      if (limit && typeof cell.value === "string") {
+        fitLines(column, cell.value, limit);
+        if (limit === 1)
+          cell.alignment = { ...cell.alignment, wrapText: false };
+      }
     });
   }
 

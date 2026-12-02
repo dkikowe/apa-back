@@ -3789,6 +3789,37 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
     ] as const)
       await exportBook(type);
   });
+  it("prints the general list with compact age, district and phone rows", async () => {
+    const { Participant } = await import("../server/models.js");
+    const { makeReport } = await import("../server/services/reports.js");
+    const { filtersSchema } = await import("../server/services/members.js");
+    const member = await Participant.create({
+      lastName: "Printfixture",
+      firstName: "Айгүл",
+      middleName: "Сейітқалиқызы",
+      birthDate: "1950-04-15",
+      region: "Маңғыстау ауданы",
+      phone: "+7 701 123 45 67",
+      searchTokens: ["printfixture"],
+    });
+    const book = new ExcelJS.Workbook();
+    await book.xlsx.load(
+      await makeReport("members", filtersSchema.parse({ q: "printfixture" })),
+    );
+    const sheet = book.worksheets[0];
+    const header = sheet.getRow(3).values as ExcelJS.CellValue[];
+    const data = sheet.getRow(4);
+    const cell = (label: string) => data.getCell(header.indexOf(label));
+    expect(cell("Жас санаты").text).toBe("66 жас\nжәне одан жоғары");
+    expect(cell("Аймақ").text).toBe("Маңғ. обл.,\nМаңғыстау ауданы");
+    expect(cell("Телефон").text).toBe("+77011234567");
+    expect(cell("Телефон").alignment.wrapText).not.toBe(true);
+    expect(data.height).toBe(30);
+    expect(sheet.pageSetup.fitToWidth).toBe(1);
+    expect((await Participant.findById(member.id))?.phone).toBe(
+      "+7 701 123 45 67",
+    );
+  });
   it("omits hidden profiles from rosters and keeps their actual money in the ledger", async () => {
     const { Participant, Payment } = await import("../server/models.js");
     const { makeReport, financialSummary } =

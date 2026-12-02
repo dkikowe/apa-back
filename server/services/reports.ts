@@ -53,9 +53,12 @@ import {
   type RegionCounts,
 } from "./participant-distribution.js";
 
-function finishCompactReport(sheet: ExcelJS.Worksheet) {
+function finishCompactReport(
+  sheet: ExcelJS.Worksheet,
+  options?: Parameters<typeof prepareCompactLayout>[1],
+) {
   const first = Number(sheet.pageSetup.printTitlesRow?.split(":").at(-1));
-  const countLines = prepareCompactLayout(sheet);
+  const countLines = prepareCompactLayout(sheet, options);
   for (let n = first + 1; n <= sheet.rowCount; n++) {
     const row = sheet.getRow(n);
     row.height = compactRowHeight(compactRowLines(row, countLines));
@@ -610,16 +613,23 @@ export async function makeReport(
     const regions = new Map<string, RegionCounts>();
     let count = 0;
     for await (const row of Participant.aggregate(memberPipeline(f)).cursor()) {
-      const name = reportName(documentName(row));
+      const name = reportName(documentName(row)).replace(/\s+/gu, " ");
+      const phone = (row.phone ?? "").trim().replace(/\s+/gu, " ");
+      const ageLabel = AGE_LABELS[row.ageGroup as keyof typeof AGE_LABELS];
       sheet.addRow({
         ...row,
         name,
         latinName: [row.lastNameLatin, row.firstNameLatin]
           .filter(Boolean)
           .join(" ")
+          .replace(/\s+/gu, " ")
           .toUpperCase(),
-        region: reportRegion(row.region),
-        village: reportName(row.village ?? ""),
+        region: reportRegion(row.region).replace(
+          /^Маңғ\. обл\.,\s+/u,
+          "Маңғ. обл.,\n",
+        ),
+        village: reportName(row.village ?? "").replace(/\s+/gu, " "),
+        phone: /^\+?[0-9() -]+$/u.test(phone) ? phone.replace(/ /g, "") : phone,
         completeness: missingParticipantFields(row).length
           ? "Толық емес"
           : "Толық",
@@ -628,9 +638,9 @@ export async function makeReport(
         remaining: row.remaining / 100,
         overpayment: row.overpayment / 100,
         ageLabel:
-          row.ageGroup == null
-            ? "Жасы көрсетілмеген"
-            : AGE_LABELS[row.ageGroup],
+          typeof ageLabel === "string"
+            ? ageLabel.replace(" және ", "\nжәне ")
+            : "Жасы көрсетілмеген",
         status: STATUS_LABELS[row.status as keyof typeof STATUS_LABELS],
       });
       documents.addRow({
@@ -645,7 +655,17 @@ export async function makeReport(
       count++;
     }
     showParticipantCount(sheet, count);
-    finishCompactReport(sheet);
+    finishCompactReport(sheet, {
+      bodyLineLimits: {
+        name: 2,
+        latinName: 2,
+        ageLabel: 2,
+        region: 2,
+        village: 2,
+        phone: 1,
+        status: 2,
+      },
+    });
     showParticipantCount(documents, count);
     finishCompactReport(documents);
     addAgeBreakdown(book, heading, f, regions, count);
