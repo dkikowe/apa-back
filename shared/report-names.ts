@@ -1,8 +1,11 @@
 import { regionLabel } from "./locations.js";
 
+export const MANGYSTAU_LIST_TITLE = "Маңғыстау облысының жалпы тізімі";
+
 export const REPORT_TITLES = {
-  "mangystau-oblast": "Маңғыстау облысының тіркеу және кіріс есебі",
-  "mangystau-district": "Маңғыстау облысының аймақтық тізімі",
+  "mangystau-oblast": "Маңғыстау облысының кіріс есебі",
+  "mangystau-district": "Аудандар мен қалалардың тізімі",
+  "event-payments": "Іс-шара төлемдерінің есебі",
   awards: "Марапат қағаздарын толтыруға арналған тізім",
   urshyk: "Республикалық «Ұршық» бірлестігінің есебі",
   international: "Шетел рекорд Гиннеса",
@@ -28,14 +31,15 @@ export function reportFilename(
   type: ReportType,
   year: number | string,
   region?: string,
+  event?: string,
 ) {
   const selectedArea = regionalReports.includes(type)
     ? regionLabel(region)
-        .replace(/[\\/:*?"<>|]/g, " ")
-        .trim()
     : "";
-  const area = selectedArea || (type === "members" ? "Маңғыстау облысы" : "");
-  return [REPORT_TITLES[type], area, `${year}.xlsx`]
-    .filter(Boolean)
-    .join(" — ");
+  const title =
+    type === "members" && !region ? MANGYSTAU_LIST_TITLE : REPORT_TITLES[type];
+  const suffix = (type === "event-payments" ? event || "" : selectedArea)
+    .replace(/[\\/:*?"<>|]/g, " ")
+    .trim();
+  return [title, suffix, `${year}.xlsx`].filter(Boolean).join(" — ");
 }

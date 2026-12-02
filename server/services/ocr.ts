@@ -128,7 +128,7 @@ const foldRecipientU = (name: string) =>
 
 type Fields = Record<string, string | number>;
 const hasDemographics = (fields: Fields) =>
-  Boolean(fields.sex && fields.citizenship && fields.birthplace);
+  Boolean(fields.citizenship && fields.birthplace);
 // A printed start/end pair supplies stronger evidence than one previously
 // recognized endpoint. Keep all other accepted readings, including an
 // explicitly absent patronymic, across pages and recovery rounds.
@@ -1199,7 +1199,7 @@ export async function recognize(
                 : nativeNumber
               : undefined;
           // A hybrid ID can have all mandatory values as native text while
-          // the labels for sex, birthplace or citizenship are printed pixels.
+          // the labels for birthplace or citizenship are printed pixels.
           const hasUnscannedLabels =
             kind === "identity" &&
             !hasDemographics({ ...previous, ...layerFields }) &&

@@ -696,10 +696,10 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       if (attachOnEdit) expect((await patch(url, input)).status).toBe(200);
       const saved = (await agent.get(url)).body;
       expect(saved).toMatchObject({
-        sex: fields.sex,
         citizenship: input.citizenship,
         birthplace: "",
       });
+      expect(saved.sex).toBeUndefined();
       expect((await patch(url, { sex: "" })).body.sex).toBe("");
       expect((await patch(url, { notes: "Үлгі" })).body.sex).toBe("");
     }
@@ -2840,8 +2840,9 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
   it("exports five distinct workbooks with actual receipts, totals, local names and audience-specific columns", async () => {
     const { Participant, Payment, Finance, PaymentCategory } =
       await import("../server/models.js");
-    const { REPORT_TITLES, reportFilename } =
+    const { MANGYSTAU_LIST_TITLE, REPORT_TITLES, reportFilename } =
       await import("../shared/report-names.js");
+    const { regionLabel } = await import("../shared/locations.js");
     const { ageAt, ageGroup, AGE_LABELS, RECEIPT_TYPES } =
       await import("../shared/domain.js");
     const year = 2044;
@@ -3022,7 +3023,10 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
     const exportBook = async (
       type: keyof typeof REPORT_TITLES,
       filter = "",
+      event?: string,
     ) => {
+      const requestedRegion =
+        new URLSearchParams(filter).get("region") ?? undefined;
       const result = await agent
         .get(`/api/reports/${type}?year=${year}&limit=1${filter}`)
         .buffer(true)
@@ -3037,17 +3041,17 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       );
       expect(
         decodeURIComponent(result.headers["content-disposition"]),
-      ).toContain(
-        reportFilename(
-          type,
-          year,
-          new URLSearchParams(filter).get("region") ?? undefined,
-        ),
-      );
+      ).toContain(reportFilename(type, year, requestedRegion, event));
       const book = new ExcelJS.Workbook();
       await book.xlsx.load(result.body);
       for (const sheet of book.worksheets) {
-        expect(sheet.getCell("A1").text).toContain(REPORT_TITLES[type]);
+        expect(sheet.getCell("A1").text).toContain(
+          type === "mangystau-district"
+            ? `${regionLabel(requestedRegion)} · Қатысушылар тізімі`
+            : type === "members" && !requestedRegion
+              ? MANGYSTAU_LIST_TITLE
+              : REPORT_TITLES[type],
+        );
         expect(sheet.getCell("A1").text).toContain(String(year));
         expect(sheet.getCell("A2").text.length).toBeGreaterThan(15);
         const view = sheet.views[0];
@@ -3283,7 +3287,7 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       "mangystau-district",
       "&region=" + encodeURIComponent(common.region),
     );
-    expect(district.worksheets[0].getCell("C3").value).toBe(13600.75);
+    expect(district.worksheets[0].getCell("C3").value).toBe(32187.75);
     const districtHeader = district.worksheets[0].getRow(4)
       .values as ExcelJS.CellValue[];
     expect(
@@ -3297,6 +3301,16 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
     expect(district.worksheets[0].getRow(4).values).toContain(
       "Соңғы чек күні мен уақыты (Астана)",
     );
+    expect(districtHeader).toContain("Жасы");
+    const districtAges = records(district.getWorksheet("Аймақ пен жас")!);
+    expect(districtAges).toEqual([
+      expect.objectContaining({
+        Барлығы: updatedDistribution.rows.find(
+          (row: { region: string }) => row.region === common.region,
+        ).total,
+        [AGE_LABELS[ageGroup(age)!]]: 2,
+      }),
+    ]);
     expect(district.worksheets[1].getRow(3).values).toContain("Төлеген адам");
     expect(district.worksheets[1].getRow(3).values).not.toContain("Чек");
     const districtTwins = records(district.worksheets[0]).filter((r) =>
@@ -3311,9 +3325,12 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       records(district.worksheets[1])
         .map((r) => r["Чек нөмірі"])
         .sort(),
-    ).toEqual(["R-EXTRA", "R-OTHER", "R-PARTIAL"]);
-    expect(district.worksheets[0].getRow(4).values).not.toContain(
+    ).toEqual(["R-EXTRA", "R-ONE", "R-OTHER", "R-PARTIAL", "R-THREE", "R-TWO"]);
+    expect(district.worksheets[0].getRow(4).values).toContain(
       "Мүшелік жарна, ₸",
+    );
+    expect((await agent.get("/api/reports/mangystau-district")).status).toBe(
+      400,
     );
     for (const [category, expected] of [
       [villageFee, 1500.75],
@@ -3344,14 +3361,18 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
     expect(
       (
         await agent.get(
-          "/api/reports/mangystau-district?paymentCategoryId=wrong-id",
+          "/api/reports/mangystau-district?region=" +
+            encodeURIComponent(common.region) +
+            "&paymentCategoryId=wrong-id",
         )
       ).status,
     ).toBe(400);
     expect(
       (
         await agent.get(
-          "/api/reports/mangystau-district?paymentCategoryId=" +
+          "/api/reports/mangystau-district?region=" +
+            encodeURIComponent(common.region) +
+            "&paymentCategoryId=" +
             new mongoose.Types.ObjectId(),
         )
       ).status,
@@ -3400,9 +3421,6 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
     ]);
     const internationalSheet = (await exportBook("international", withNames))
       .worksheets[0];
-    expect(
-      new Set(records(internationalSheet).map((row) => row["Жынысы"])),
-    ).toEqual(new Set(["Әйел"]));
     expect((await Participant.findById(a._id).lean())?.sex).toBe("Ер");
     const international = ourPeople(internationalSheet);
     expect(international).toHaveLength(3);
@@ -3413,7 +3431,6 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       "№",
       "Аты-жөні (құжат бойынша)",
       "Туған күні",
-      "Жынысы",
       "Азаматтығы",
       "Туған жері",
       "Куәлік нөмірі",
@@ -3425,7 +3442,6 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
     ).toMatchObject({
       "Аты-жөні (құжат бойынша)": "ESEPSYNAQ ULGI\nЕсепсынақ Үлгі Қызы",
       "Туған күні": new Date("1990-02-01T00:00:00Z"),
-      Жынысы: "Әйел",
       Азаматтығы: a.citizenship,
       "Туған жері": a.birthplace,
       "Кім берді": "Қр ішкі істер министрлігі",
@@ -3440,7 +3456,6 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       ),
     ).toMatchObject({
       "Туған күні": null,
-      Жынысы: "Әйел",
       Азаматтығы: "",
       "Туған жері": "",
     });
@@ -3578,7 +3593,6 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
     expect(memberA).toMatchObject({
       "Аты-жөні (құжат бойынша)": "ESEPSYNAQ ULGI\nЕсепсынақ Үлгі Қызы",
       "Туған күні": new Date("1990-02-01T00:00Z"),
-      Жынысы: a.sex,
       Азаматтығы: a.citizenship,
       "Туған жері": a.birthplace,
       "Кім берді": "Қр ішкі істер министрлігі",
@@ -3625,6 +3639,37 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
         records(book.worksheets[1]).map((row) => row["Төлем мақсаты"]),
       ).toEqual(["Тіркеу ақысы", "Тіркеу ақысы"]);
     }
+    expect((await agent.get("/api/reports/event-payments")).status).toBe(400);
+    await Payment.create({
+      ...payment,
+      amount: 200000,
+      paymentDate: "2044-05-11",
+      paymentKind: "additional",
+      paymentCategoryName: show.name,
+      receiptNumber: "R-REPEATED-EVENT",
+    });
+    const event = await exportBook(
+      "event-payments",
+      "&paymentCategoryId=" + show.id,
+      show.name,
+    );
+    expect(event.worksheets[0].getCell("A1").text).toContain(show.name);
+    expect(event.worksheets[0].getCell("C3").value).toBe(8500);
+    expect(records(event.worksheets[0])).toEqual([
+      expect.objectContaining({
+        [`${show.name}, ₸`]: 8500,
+        "Барлығы, ₸": 8500,
+      }),
+    ]);
+    expect(
+      records(event.worksheets[1]).map((row) => [
+        row["Чек нөмірі"],
+        row["Сома, ₸"],
+      ]),
+    ).toEqual([
+      ["R-REPEATED-EVENT", 2000],
+      ["R-EXTRA", 6500],
+    ]);
     for (const type of [
       "members",
       "payments",

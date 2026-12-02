@@ -1,6 +1,7 @@
 import ExcelJS from "exceljs";
 import { Types } from "mongoose";
 import {
+  MANGYSTAU_LIST_TITLE,
   regionalReports,
   REPORT_TITLES,
   type ReportType,
@@ -11,6 +12,8 @@ import { filtersSchema, memberPipeline, type Filters } from "./members.js";
 import { backfillRegistrationNumbers } from "./registration-numbers.js";
 import {
   AGE_LABELS,
+  ageAt,
+  ageGroup,
   dateSchema,
   STATUS_LABELS,
   missingParticipantFields,
@@ -64,7 +67,8 @@ const purposes: Record<ReportType, string> = {
   "mangystau-oblast":
     "Әр төлемнің сомасы, чектегі күні мен Астана уақыты бір ұяшықта көрсетілген.",
   "mangystau-district":
-    "Аймақ пен елді мекен бойынша қатысушылардың қосымша төлемдері.",
+    "Таңдалған қала немесе ауданның қатысушылары, жас санаттары және төлемдері.",
+  "event-payments": "Таңдалған іс-шара бойынша тіркелген барлық төлемдер.",
   awards:
     "Марапат қағазына жазылатын аты-жөні. Тізім аймақ пен аты-жөні бойынша реттелген.",
   urshyk:
@@ -286,7 +290,6 @@ const nativeName = {
 const documentColumns: ReportColumn[] = [
   nativeName,
   { header: "Туған күні", key: "birthDate", width: 12 },
-  { header: "Жынысы", key: "sex", width: 10 },
   { header: "Азаматтығы", key: "citizenship", width: 15 },
   { header: "Туған жері", key: "birthplace", width: 18 },
   { header: "Куәлік нөмірі", key: "documentNumber", width: 13 },
@@ -387,7 +390,6 @@ async function republicanPayers(year: number, region: string) {
               lastNameLatin: 1,
               firstNameLatin: 1,
               birthDate: 1,
-              sex: 1,
               citizenship: 1,
               birthplace: 1,
               documentNumber: 1,
@@ -478,7 +480,6 @@ async function addRoster(
         : "";
       const row = sheet.addRow({
         name: names.join("\n"),
-        sex: type === "international" ? "Әйел" : p.sex,
         ...(type === "urshyk"
           ? {
               membership: p.membership / 100,
@@ -510,6 +511,46 @@ async function addRoster(
   finishCompactReport(sheet);
 }
 
+function addAgeBreakdown(
+  book: ExcelJS.Workbook,
+  heading: ReportHeading,
+  f: Filters,
+  regions: Map<string, RegionCounts>,
+  count: number,
+) {
+  const breakdown = startTable(
+    book,
+    "Аймақ пен жас",
+    {
+      title: `${heading.title} · Аймақ пен жас`,
+      purpose: "Таңдалған тізімдегі адамдардың жас санаттары.",
+    },
+    f.year,
+    [
+      { header: "Аймақ", key: "region", width: 23 },
+      ...AGE_LABELS.map((header, index) => ({
+        header,
+        key: `age${index}`,
+        width: 15,
+      })),
+      { header: "Жасы көрсетілмеген", key: "unknownAge", width: 13 },
+      { header: "Барлығы", key: "total", width: 11 },
+    ],
+  );
+  for (const entry of districtCounts(regions)) {
+    if (f.region && f.region !== entry.region) continue;
+    breakdown.addRow({
+      ...entry,
+      region: reportRegion(entry.region) || "Аймағы көрсетілмеген",
+      ...Object.fromEntries(
+        entry.ages.map((value, index) => [`age${index}`, value]),
+      ),
+    });
+  }
+  showParticipantCount(breakdown, count);
+  finishCompactReport(breakdown);
+}
+
 export async function makeReport(
   type: ReportType,
   f: Filters,
@@ -518,7 +559,15 @@ export async function makeReport(
   const book = new ExcelJS.Workbook();
   book.creator = "Бірлік";
   book.created = new Date();
-  const heading = { title: REPORT_TITLES[type], purpose: purposes[type] };
+  const heading: ReportHeading = {
+    title: REPORT_TITLES[type],
+    purpose: purposes[type],
+  };
+  if (type === "members" && !f.region) heading.title = MANGYSTAU_LIST_TITLE;
+  if (type === "mangystau-district" && f.region)
+    heading.title = `${regionLabel(f.region)} · Қатысушылар тізімі`;
+  if (type === "event-payments" && category)
+    heading.title += ` · ${category.name}`;
   const territory = reportRegion(f.region) || "Маңғыстау облысы";
   if (regionalReports.includes(type)) {
     heading.purpose += ` Аймақ — ${territory}.`;
@@ -599,67 +648,53 @@ export async function makeReport(
     finishCompactReport(sheet);
     showParticipantCount(documents, count);
     finishCompactReport(documents);
-    const breakdown = startTable(
-      book,
-      "Аймақ пен жас",
-      {
-        title: `${heading.title} · Аймақ пен жас`,
-        purpose: "Таңдалған тізімдегі адамдардың жас санаттары.",
-      },
-      f.year,
-      [
-        { header: "Аймақ", key: "region", width: 23 },
-        ...AGE_LABELS.map((header, index) => ({
-          header,
-          key: `age${index}`,
-          width: 15,
-        })),
-        { header: "Жасы көрсетілмеген", key: "unknownAge", width: 13 },
-        { header: "Барлығы", key: "total", width: 11 },
-      ],
-    );
-    for (const entry of districtCounts(regions)) {
-      if (f.region && f.region !== entry.region) continue;
-      breakdown.addRow({
-        ...entry,
-        region: reportRegion(entry.region) || "Аймағы көрсетілмеген",
-        ...Object.fromEntries(
-          entry.ages.map((value, index) => [`age${index}`, value]),
-        ),
-      });
-    }
-    showParticipantCount(breakdown, count);
-    finishCompactReport(breakdown);
-  } else if (type === "mangystau-oblast" || type === "mangystau-district") {
-    const byRegion = type === "mangystau-district";
+    addAgeBreakdown(book, heading, f, regions, count);
+  } else if (
+    type === "mangystau-oblast" ||
+    type === "mangystau-district" ||
+    type === "event-payments"
+  ) {
+    const event = type === "event-payments";
+    const byRegion = type !== "mangystau-oblast";
+    if (event && !category)
+      throw new Error("An event payment category is required");
     if (!byRegion) await backfillRegistrationNumbers();
     const dateRange = { $gte: `${f.year}-01-01`, $lt: `${f.year + 1}-01-01` };
-    const region = byRegion ? f.region : "";
+    const region = type === "mangystau-district" ? f.region : "";
     const registrationIds = findRegistrationCategoryIds();
     const isRegistration = category && registrationFeeName.test(category.name);
+    const categoryMatch = category
+      ? {
+          paymentKind: "additional",
+          ...(isRegistration
+            ? registrationPaymentMatch(await registrationIds)
+            : {
+                $or: [
+                  { paymentCategoryId: new Types.ObjectId(category.id) },
+                  {
+                    paymentCategoryId: null,
+                    paymentCategoryName: category.name,
+                  },
+                ],
+              }),
+        }
+      : {};
     const [people, payments, otherIncome, configuredCategories] =
       await Promise.all([
-        Participant.find({
-          deletedAt: null,
-          archivedAt: null,
-          siteHiddenAt: null,
-          ...(region ? { region } : {}),
-        })
-          .select(reportPersonProjection)
-          .lean(),
+        event
+          ? []
+          : Participant.find({
+              deletedAt: null,
+              archivedAt: null,
+              siteHiddenAt: null,
+              ...(region ? { region } : {}),
+            })
+              .select(reportPersonProjection)
+              .lean(),
         reportPayments(
           {
             paymentDate: dateRange,
-            ...(byRegion
-              ? {
-                  paymentKind: "additional",
-                  ...(category
-                    ? isRegistration
-                      ? registrationPaymentMatch(await registrationIds)
-                      : { paymentCategoryId: new Types.ObjectId(category.id) }
-                    : {}),
-                }
-              : {}),
+            ...categoryMatch,
           },
           region,
           registrationIds,
@@ -672,10 +707,10 @@ export async function makeReport(
           : undefined,
         byRegion ? undefined : PaymentCategory.distinct("name"),
       ]);
-    if (byRegion)
+    if (byRegion && !event)
       heading.purpose += category
         ? ` Төлем түрі — ${isRegistration ? registrationFeeLabel : category.name}.`
-        : " Барлық қосымша төлем түрлері қамтылған.";
+        : " Мүшелік жарна мен барлық қосымша төлемдер қамтылған.";
     addPaymentTables(book, heading, f.year, payments, {
       people,
       byRegion,
@@ -683,6 +718,16 @@ export async function makeReport(
       otherIncome,
       configuredCategories,
     });
+    if (type === "mangystau-district") {
+      const regions = new Map<string, RegionCounts>();
+      for (const person of people)
+        countParticipant(
+          regions,
+          region,
+          ageGroup(ageAt(person.birthDate || "")),
+        );
+      addAgeBreakdown(book, heading, f, regions, people.length);
+    }
   } else if (
     type === "awards" ||
     type === "urshyk" ||

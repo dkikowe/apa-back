@@ -29,6 +29,7 @@ import {
   type ParticipantInput,
   paymentSchema,
   paymentCategorySchema,
+  REGIONS,
   MEMBERSHIP_PAYMENT_LABEL,
   financeSchema,
 } from "../shared/domain.js";
@@ -1265,8 +1266,18 @@ export function createApp() {
   app.get("/api/reports/:type", async (req, res) => {
     const type = z.enum(reportTypes).parse(req.params.type),
       f = filtersSchema.parse(req.query);
+    if (
+      type === "mangystau-district" &&
+      !REGIONS.some((region) => region === f.region)
+    )
+      throw new HttpError(400, "Қаланы немесе ауданды таңдаңыз.");
+    if (type === "event-payments" && !req.query.paymentCategoryId)
+      throw new HttpError(400, "Іс-шараның төлем түрін таңдаңыз.");
     let category: { id: string; name: string } | undefined;
-    if (type === "mangystau-district" && req.query.paymentCategoryId) {
+    if (
+      (type === "mangystau-district" || type === "event-payments") &&
+      req.query.paymentCategoryId
+    ) {
       const id = checkId(z.string().parse(req.query.paymentCategoryId));
       const saved = await PaymentCategory.findById(id).select("name").lean();
       if (!saved) throw new HttpError(404, "Төлем түрі табылмады.");
@@ -1276,7 +1287,7 @@ export function createApp() {
     res.set({
       "Content-Type":
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "Content-Disposition": `attachment; filename="${type}-${f.year}.xlsx"; filename*=UTF-8''${encodeURIComponent(reportFilename(type, f.year, f.region))}`,
+      "Content-Disposition": `attachment; filename="${type}-${f.year}.xlsx"; filename*=UTF-8''${encodeURIComponent(reportFilename(type, f.year, f.region, category?.name))}`,
     });
     res.send(Buffer.from(file));
   });

@@ -418,11 +418,12 @@ export function addPaymentTables(
   const accountName = (person?: ParticipantInfo) =>
     personName(person, !district);
   const purposes = new Map<string, string>();
-  if (!regional?.byRegion) purposes.set("membership", MEMBERSHIP_PAYMENT_LABEL);
-  if (regional?.category) {
-    const name = paymentCategoryDisplayName(regional.category.name);
-    purposes.set(additionalPurposeKey(name, regional.category.id), name);
-  }
+  const category = regional?.category;
+  const categoryName = category && paymentCategoryDisplayName(category.name);
+  const categoryKey =
+    categoryName && additionalPurposeKey(categoryName, category?.id);
+  if (categoryKey && categoryName) purposes.set(categoryKey, categoryName);
+  else purposes.set("membership", MEMBERSHIP_PAYMENT_LABEL);
   const people = new Map<
     string,
     {
@@ -439,7 +440,7 @@ export function addPaymentTables(
     highlighted = 0;
   for (const p of payments) {
     const id = String(p.participantId),
-      key = purposeKey(p);
+      key = categoryKey ?? purposeKey(p);
     if (!purposes.has(key)) purposes.set(key, paymentCategoryDisplay(p));
     const account = people.get(id) ?? {
       person: p.person,
@@ -532,6 +533,7 @@ export function addPaymentTables(
           ? [
               { header: "Телефон", key: "phone", width: 15 },
               { header: "Туған күні", key: "birthDate", width: 12 },
+              { header: "Жасы", key: "age", width: 6 },
               { header: "Жас санаты", key: "ageGroup", width: 13 },
             ]
           : []),
@@ -626,7 +628,7 @@ export function addPaymentTables(
       name: accountName(p),
       ...(regional
         ? {
-            ...(provincial ? { age: Number.isFinite(age) ? age : null } : {}),
+            age: Number.isFinite(age) ? age : null,
             phone: p?.phone,
             ageGroup: group === null ? null : AGE_LABELS[group],
           }
@@ -732,7 +734,7 @@ export function addPaymentTables(
     const row = details.addRow({
       ...p,
       name: accountName(p.person),
-      purpose: paymentCategoryDisplay(p),
+      purpose: categoryName ?? paymentCategoryDisplay(p),
       receiptTypeLabel:
         RECEIPT_TYPES[p.receiptType as keyof typeof RECEIPT_TYPES] || "",
       ...(provincial

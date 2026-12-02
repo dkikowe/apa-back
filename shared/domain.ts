@@ -107,7 +107,6 @@ export const IDENTITY_FIELDS = [
   ["expiryDate", "Жарамдылық мерзімінің аяқталуы"],
 ] as const;
 export const OPTIONAL_IDENTITY_FIELDS = [
-  ["sex", "Жынысы"],
   ["citizenship", "Азаматтығы"],
   ["birthplace", "Туған жері"],
 ] as const;
