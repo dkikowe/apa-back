@@ -31,6 +31,7 @@ beforeEach(async () => {
 });
 const load = async () => Buffer.from("synthetic test fixture");
 const receipt = {
+  verifiedKind: "receipt",
   amount: 160000,
   paymentDate: "2026-11-26",
   paymentTime: "17:16",
@@ -126,6 +127,7 @@ it.each(["identity", "receipt"] as const)(
       kind === "receipt"
         ? receipt
         : {
+            verifiedKind: "identity",
             firstName: "Үлгі",
             lastName: "Сынақ",
             firstNameLatin: "ULGI",

@@ -568,7 +568,7 @@ function hasIdentityContext(text: string) {
 }
 function receiptSignals(text: string) {
   const success =
-    /Оплата совершена|Т[өео]лем жасалды|С[әа]тті аударылды|Перевод (?:успешно|выполнен)|Плат[её]ж выполнен|PAYMENT SUCCESSFUL/iu.test(
+    /Оплата совершена|Т[өео]лем жасалды|С[әа]тті аударылды|Аударым жасалды|Перевод (?:успешно|выполнен)|Плат[её]ж выполнен|PAYMENT SUCCESSFUL/iu.test(
       text,
     );
   const receiptLabel =
@@ -581,9 +581,42 @@ function receiptSignals(text: string) {
 }
 export function isReceiptInsteadOfIdentity(text: string) {
   const { success, receiptLabel, money } = receiptSignals(text);
+  return (success && (receiptLabel || money)) || (receiptLabel && money);
+}
+
+export function hasDocumentKindEvidence(
+  kind: "identity" | "receipt",
+  text: string,
+  fields: Record<string, unknown>,
+) {
+  if (kind === "receipt") {
+    const { success, receiptLabel } = receiptSignals(text);
+    // In image-only transfers, different OCR passes can supply the labelled
+    // fields even when no one pass retains the receipt header.
+    const verifiedTransfer =
+      !isIdentityInsteadOfReceipt(text) &&
+      typeof fields.amount === "number" &&
+      fields.amount > 0 &&
+      Boolean(
+        fields.receiptNumber &&
+        fields.paymentDate &&
+        fields.paymentTime &&
+        fields.method &&
+        fields.recipientName &&
+        fields.payerName,
+      );
+    return (
+      verifiedTransfer ||
+      isReceiptInsteadOfIdentity(text) ||
+      ((success || receiptLabel) &&
+        typeof fields.amount === "number" &&
+        Boolean(fields.paymentDate || fields.receiptNumber))
+    );
+  }
   return (
-    !hasIdentityContext(text) &&
-    ((success && (receiptLabel || money)) || (receiptLabel && money))
+    !isReceiptInsteadOfIdentity(text) &&
+    (isIdentityInsteadOfReceipt(text) ||
+      (hasIdentityContext(text) && typeof fields.iin === "string"))
   );
 }
 

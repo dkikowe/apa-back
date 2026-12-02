@@ -42,6 +42,7 @@ describe("PDF text extraction", () => {
       payerName: "DEMO PERSON",
       method: "TEST CARD",
       receiptNumber: "TEST-2026-100",
+      verifiedKind: "receipt",
     }));
   it("keeps the spelling of Latin names from a text PDF", async () =>
     expect(
@@ -50,6 +51,7 @@ describe("PDF text extraction", () => {
       lastNameLatin: "ULGIKYZY",
       firstNameLatin: "AIGUL",
       birthDate: "1975-04-15",
+      verifiedKind: "identity",
     }));
   it("rejects an identity PDF uploaded as a receipt, including a native layer without headings", async () => {
     const bareIdentity = [

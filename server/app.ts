@@ -94,18 +94,26 @@ class HttpError extends Error {
     super(message);
   }
 }
-// A failed replacement must never inherit the previous attachment's form values.
-// The first upload can still be entered manually after an ordinary read failure.
-function checkFailedAttachment(
-  doc: Parameters<typeof documentReadState>[0],
+function checkNewAttachment(
+  doc: Parameters<typeof documentReadState>[0] & {
+    kind?: string | null;
+    fields?: Record<string, unknown> | null;
+  },
   nextId: string,
   previousId?: string,
 ) {
-  if (doc.status !== "failed" || nextId === previousId) return;
+  if (nextId === previousId) return;
   const { wrongDocumentKind, permanentReadFailure, error } =
     documentReadState(doc);
-  if (wrongDocumentKind || permanentReadFailure || previousId)
+  if (wrongDocumentKind || permanentReadFailure || doc.status === "failed")
     throw new HttpError(400, error || "Құжат оқылмады. Файлды қайта таңдаңыз.");
+  if (doc.status === "queued" || doc.status === "processing")
+    throw new HttpError(400, "Құжат тексеріліп жатыр. Күте тұрыңыз.");
+  if (!doc.kind || doc.fields?.verifiedKind !== doc.kind)
+    throw new HttpError(
+      400,
+      "Құжаттың түрі расталмады. Құжатты қайта жүктеңіз.",
+    );
 }
 // Older clients omit these fields when attaching a newly read identity card.
 // Explicit corrections, including an empty value, take precedence over OCR.
@@ -415,7 +423,7 @@ export function createApp() {
             400,
             "Құжат табылмады немесе басқа адамға тіркелген.",
           );
-        checkFailedAttachment(doc, data.identityDocumentId);
+        checkNewAttachment(doc, data.identityDocumentId);
         await checkDocumentDuplicate(doc, s);
         if (["queued", "processing"].includes(doc.status!))
           throw new HttpError(400, "Құжат тексеріліп жатыр. Күте тұрыңыз.");
@@ -532,7 +540,7 @@ export function createApp() {
           $or: [{ participantId: null }, { participantId: id }],
         }).session(s);
         if (!doc) throw new HttpError(400, "Құжат табылмады.");
-        checkFailedAttachment(
+        checkNewAttachment(
           doc,
           data.identityDocumentId,
           before.identityDocumentId?.toString(),
@@ -817,7 +825,7 @@ export function createApp() {
           String(doc.participantId) !== String(participantId)
         )
           throw new HttpError(400, "Чек басқа қатысушыға тіркелген.");
-        checkFailedAttachment(
+        checkNewAttachment(
           doc,
           receiptDocumentId,
           before?.receiptDocumentId?.toString(),
@@ -1080,6 +1088,74 @@ export function createApp() {
       .lean();
     if (!d) throw new HttpError(404, "Құжат табылмады.");
     res.json(await publicDocumentStatus(d));
+  });
+  app.delete("/api/documents/:id/attachment", async (req, res) => {
+    const documentId = checkId(req.params.id);
+    const { kind, recordId } = z
+      .object({
+        kind: z.enum(["identity", "receipt"]),
+        recordId: z.string(),
+      })
+      .parse(req.body);
+    const id = checkId(recordId);
+    const ownerId = req.session.adminId!;
+    await atomic(async (s) => {
+      const doc = await Document.findOne({ _id: documentId, ownerId })
+        .select("_id")
+        .session(s);
+      if (!doc) throw new HttpError(404, "Тіркелген файл табылмады.");
+      let participantId: mongoose.Types.ObjectId;
+      if (kind === "identity") {
+        const before = await Participant.findOneAndUpdate(
+          {
+            _id: id,
+            identityDocumentId: documentId,
+            deletedAt: null,
+            siteHiddenAt: null,
+          },
+          { $unset: { identityDocumentId: 1 } },
+          { session: s, returnDocument: "before" },
+        ).lean();
+        if (!before) throw new HttpError(404, "Тіркелген файл табылмады.");
+        participantId = before._id;
+        const { identityDocumentId: _removed, ...after } = before;
+        await audit(ownerId, "detach", "Participant", id, before, after, s);
+      } else {
+        const before = await Payment.findOne({
+          _id: id,
+          receiptDocumentId: documentId,
+        })
+          .session(s)
+          .lean();
+        if (!before) throw new HttpError(404, "Тіркелген файл табылмады.");
+        participantId = before.participantId;
+        await lockPaymentParticipant(participantId, s);
+        const after = await Payment.findOneAndUpdate(
+          { _id: id, receiptDocumentId: documentId },
+          {
+            $unset: { receiptDocumentId: 1, fileHash: 1 },
+            $pull: { dedupeKeys: /^file:/u },
+          },
+          { session: s, new: true },
+        ).lean();
+        if (!after) throw new HttpError(404, "Тіркелген файл табылмады.");
+        await audit(
+          ownerId,
+          "detach",
+          "MembershipPayment",
+          id,
+          before,
+          after,
+          s,
+        );
+      }
+      await Document.updateOne(
+        { _id: doc._id, ownerId, participantId },
+        { $unset: { participantId: 1 } },
+        { session: s },
+      );
+    });
+    res.json({ ok: true });
   });
   app.post("/api/documents/:id/refresh", async (req, res) => {
     const owned = { _id: checkId(req.params.id), ownerId: req.session.adminId };

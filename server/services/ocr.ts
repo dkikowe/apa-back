@@ -15,6 +15,7 @@ import {
   receiptHeadingFields,
   isReceiptInsteadOfIdentity,
   isIdentityInsteadOfReceipt,
+  hasDocumentKindEvidence,
   type PositionedText,
 } from "./document-fields.js";
 export {
@@ -1109,6 +1110,7 @@ export async function recognize(
     let text = "";
     const nativeFields: Record<string, string | number> = {};
     const identitySources: string[] = [];
+    const receiptSources: string[] = [];
     if (mime === "application/pdf") {
       const { getDocument, OPS } =
         await import("pdfjs-dist/legacy/build/pdf.mjs");
@@ -1168,6 +1170,7 @@ export async function recognize(
               throw new WrongDocumentKindError();
             identitySources.push(layer);
           }
+          if (kind === "receipt") receiptSources.push(layer, streamText);
           const layerFields = {
             ...(kind === "receipt" ? extractFields(streamText, kind) : {}),
             ...extractFields(layer, kind),
@@ -1455,6 +1458,15 @@ export async function recognize(
     }
     if (recoveredLatinIin && result.iin !== recoveredLatinIin)
       for (const key of recoveredLatinKeys) delete result[key];
+    const expected = kind === "identity" ? "identity" : "receipt";
+    const source =
+      expected === "identity"
+        ? identitySources.join("\n")
+        : [...receiptSources, text].join("\n");
+    if (expected === "identity" && isReceiptInsteadOfIdentity(source))
+      throw new WrongDocumentKindError();
+    if (hasDocumentKindEvidence(expected, source, result))
+      result.verifiedKind = expected;
     return result;
   } finally {
     await Promise.all([worker?.terminate(), latinWorker?.terminate()]);

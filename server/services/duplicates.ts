@@ -264,7 +264,13 @@ export async function resumeDraft(doc: any) {
   // than returning its incomplete cached fields forever. Saved attachments
   // are excluded by savedDocumentConflict above.
   const version = readerVersion(doc.kind);
-  if (needsReaderUpgrade(doc)) {
+  if (
+    needsReaderUpgrade(doc) ||
+    (doc.status === "done" &&
+      !doc.participantId &&
+      (doc.recognitionVersion ?? 0) < version &&
+      doc.fields?.verifiedKind !== doc.kind)
+  ) {
     return (
       (await Document.findOneAndUpdate(
         {
@@ -413,7 +419,10 @@ export async function completeRecognition(
     conflicts: string[];
   },
 ) {
-  const conflict = await recognitionConflict(doc, fields);
+  const conflict =
+    doc.readLease && fields.verifiedKind !== doc.kind
+      ? null
+      : await recognitionConflict(doc, fields);
   const filter = {
     _id: doc._id,
     ...(doc.readLease

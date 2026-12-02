@@ -271,7 +271,7 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       (await agent.get("/api/participants?year=2026&age=1")).body.total,
     ).toBe(1);
   });
-  it("supports manual correction after OCR failure and protects document ownership", async () => {
+  it("allows manual details without attaching an unreadable file and protects document ownership", async () => {
     const { Document, Admin } = await import("../server/models.js");
     const admin = await Admin.findOne();
     const doc = await Document.create({
@@ -299,11 +299,17 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
     );
     const { uploadResult } = await import("../server/services/duplicates.js");
     expect(uploadResult(doc, true).error).toBe("Құжат оқылмады.");
-    const created = await post("/api/participants", {
+    const rejected = await post("/api/participants", {
       ...person,
       firstName: "Қолмен түзетілген",
       iin: "000123456780",
       identityDocumentId: String(doc._id),
+    });
+    expect(rejected.status).toBe(400);
+    const created = await post("/api/participants", {
+      ...person,
+      firstName: "Қолмен түзетілген",
+      iin: "000123456780",
     });
     expect(created.status).toBe(201);
     expect(created.body.firstName).toBe("Қолмен түзетілген");
@@ -333,7 +339,12 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       originalReceipt,
       unreadableReceipt,
     ] = await Document.create([
-      { kind: "identity", ownerId, status: "done" },
+      {
+        kind: "identity",
+        ownerId,
+        status: "done",
+        fields: { verifiedKind: "identity" },
+      },
       {
         kind: "identity",
         ownerId,
@@ -341,7 +352,12 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
         error: receiptInsteadOfIdentity,
       },
       { kind: "identity", ownerId, status: "failed" },
-      { kind: "receipt", ownerId, status: "done" },
+      {
+        kind: "receipt",
+        ownerId,
+        status: "done",
+        fields: { verifiedKind: "receipt" },
+      },
       { kind: "receipt", ownerId, status: "failed" },
     ]);
     const identifier = "000000000839";
@@ -442,6 +458,86 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       },
     });
   });
+  it("requires positive type evidence and detaches legacy files without deleting participant or payment data", async () => {
+    const { Admin, Document, Participant, Payment } =
+      await import("../server/models.js");
+    const owner = await Admin.findOne({ username: "test-admin" }).orFail();
+    const identifier = "000000000742";
+    const subject = await Participant.create({
+      lastName: "Attachment repair",
+      iin: identifier,
+    });
+    const [identitySlot, receiptSlot] = await Document.create([
+      {
+        kind: "identity",
+        ownerId: owner._id,
+        status: "done",
+        fields: { iin: identifier, verifiedKind: "receipt" },
+      },
+      {
+        kind: "receipt",
+        ownerId: owner._id,
+        status: "done",
+        fields: { receiptNumber: "WRONG-SLOT" },
+        hash: "wrong-slot",
+      },
+    ]);
+    const memberPath = `/api/participants/${subject.id}`;
+    await patch(memberPath, { identityDocumentId: identitySlot.id }).expect(
+      400,
+    );
+    await post(memberPath + "/payments", {
+      ...base,
+      receiptDocumentId: receiptSlot.id,
+      receiptNumber: "WRONG-SLOT",
+    }).expect(400);
+    await Participant.updateOne(
+      { _id: subject._id },
+      { $set: { identityDocumentId: identitySlot._id } },
+    );
+    const legacy = await Payment.create({
+      ...base,
+      participantId: subject._id,
+      receiptDocumentId: receiptSlot._id,
+      receiptNumber: "WRONG-SLOT",
+      receiptNumberKey: "WRONG-SLOT-KEY",
+      fileHash: "wrong-slot",
+      dedupeKeys: ["file:wrong-slot", "receipt-time:WRONG-SLOT-KEY"],
+    });
+    await Document.updateMany(
+      { _id: { $in: [identitySlot._id, receiptSlot._id] } },
+      { $set: { participantId: subject._id } },
+    );
+    const detach = (file: string, kind: string, recordId: string) =>
+      agent
+        .delete(`/api/documents/${file}/attachment`)
+        .set("x-csrf-token", csrf)
+        .send({ kind, recordId });
+    await detach(identitySlot.id, "identity", participantId).expect(404);
+    await detach(receiptSlot.id, "identity", subject.id).expect(404);
+    await detach(identitySlot.id, "identity", subject.id).expect(200);
+    await detach(receiptSlot.id, "receipt", legacy.id).expect(200);
+    await detach(receiptSlot.id, "receipt", legacy.id).expect(404);
+    const member = (await agent.get(memberPath)).body;
+    expect(member.iin).toBe(identifier);
+    expect(member.identityDocumentId).toBeUndefined();
+    expect(member.payments[0]).toMatchObject({
+      amount: base.amount,
+      receiptNumber: "WRONG-SLOT",
+      receiptNumberKey: "WRONG-SLOT-KEY",
+      dedupeKeys: ["receipt-time:WRONG-SLOT-KEY"],
+    });
+    expect(member.payments[0].receiptDocumentId).toBeUndefined();
+    expect(member.payments[0].fileHash).toBeUndefined();
+    expect(
+      (await Document.findById(identitySlot._id))?.participantId,
+    ).toBeUndefined();
+    expect(
+      (await Document.findById(receiptSlot._id))?.participantId,
+    ).toBeUndefined();
+    await Payment.deleteOne({ _id: legacy._id });
+    await Participant.deleteOne({ _id: subject._id });
+  });
   it("requires the same printed number for a file and pasted receipt used together", async () => {
     const { Admin, Document, Payment } = await import("../server/models.js");
     const owner = await Admin.findOne({ username: "test-admin" });
@@ -452,7 +548,7 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       kind: "receipt",
       ownerId: owner!._id,
       status: "done",
-      fields: { receiptNumber: "QR28394700001" },
+      fields: { receiptNumber: "QR28394700001", verifiedKind: "receipt" },
     });
     const url = "/api/participants/" + account.body._id + "/payments";
     const payload = {
@@ -677,7 +773,7 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
         kind: "identity",
         ownerId: owner._id,
         status: "done",
-        fields: { iin, ...fields },
+        fields: { iin, ...fields, verifiedKind: "identity" },
       });
       const preview = await agent.get("/api/documents/" + doc.id);
       expect(preview.body.fields).toMatchObject(fields);
@@ -1793,7 +1889,7 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       ownerId: admin!._id,
       status: "duplicate",
       hash: "another-file-with-the-same-code",
-      fields: { ...data, paymentTime: "10:09:03" },
+      fields: { ...data, paymentTime: "10:09:03", verifiedKind: "receipt" },
       duplicate: {
         paymentId: String(legacy._id),
         participantId: first.body._id,
@@ -1803,7 +1899,11 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       .get(`/api/documents/${draft._id}`)
       .expect(200);
     expect(refreshed.body.status).not.toBe("duplicate");
-    await completeRecognition(draft, { ...data, paymentTime: "10:09:03" });
+    await completeRecognition(draft, {
+      ...data,
+      paymentTime: "10:09:03",
+      verifiedKind: "receipt",
+    });
     await post(url(first.body._id), {
       ...data,
       paymentTime: "10:09:03",
@@ -1922,6 +2022,7 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       copy = await make();
     const fields = {
       iin: "000123456792",
+      verifiedKind: "identity",
       firstName: "Тексеру",
       lastName: "Сынақ",
     };
@@ -1966,8 +2067,14 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
     const a = await make(),
       b = await make();
     await Promise.all([
-      completeRecognition(a, { receiptNumber: "QR-RACE-412" }),
-      completeRecognition(b, { receiptNumber: "qr-race-412" }),
+      completeRecognition(a, {
+        receiptNumber: "QR-RACE-412",
+        verifiedKind: "receipt",
+      }),
+      completeRecognition(b, {
+        receiptNumber: "qr-race-412",
+        verifiedKind: "receipt",
+      }),
     ]);
     const docs = await Document.find({ _id: { $in: [a._id, b._id] } });
     expect(docs.map((d) => d.status)).toEqual(["done", "done"]);
@@ -2001,6 +2108,7 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       kind: "receipt",
       ownerId: owner!._id,
       status: "done",
+      fields: { verifiedKind: "receipt" },
     });
     const first = await post(`/api/participants/${participantId}/payments`, {
       ...base,
@@ -2281,6 +2389,7 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
         payerName: "Сынақ А.",
         recipientName: "Сынақ Б.",
         method: "Аударым",
+        verifiedKind: "receipt",
         amount: 120000,
         paymentDate: "2026-11-26",
       };
@@ -2641,7 +2750,7 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
         ownerId: admin._id,
         kind: "identity",
         status: "done",
-        fields: { iin },
+        fields: { iin, verifiedKind: "identity" },
       });
       const participant = {
         ...person,
@@ -2659,7 +2768,7 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
         ownerId: admin._id,
         kind: "receipt",
         status: "done",
-        fields: paid,
+        fields: { ...paid, verifiedKind: "receipt" },
         key: marker + ".pdf",
         hash: "hash-" + marker,
         mime: "application/pdf",
@@ -2690,7 +2799,7 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
           ownerId: admin._id,
           kind: "receipt",
           status: "duplicate",
-          fields: { amount: paid.amount },
+          fields: { amount: paid.amount, verifiedKind: "receipt" },
           hash: receipt.hash,
           duplicate: staleWarning,
         },
@@ -2798,6 +2907,7 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
         await import("../server/services/duplicates.js");
       const complete = {
         iin,
+        verifiedKind: "identity",
         lastName: "Тегі",
         firstName: "Аты",
         lastNameLatin: "TEGI",

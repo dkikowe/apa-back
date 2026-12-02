@@ -190,14 +190,17 @@ export async function processRead(
     });
     runningEngine = false;
     const missing = missingDocumentFields(kind, fields);
-    const progress = missingDocumentFields(kind, previous).some(
-      (key) => !missing.includes(key),
-    );
+    const verified = fields.verifiedKind === kind;
+    const progress =
+      (verified && previous.verifiedKind !== kind) ||
+      missingDocumentFields(kind, previous).some(
+        (key) => !missing.includes(key),
+      );
     const stalls =
       progress || stage < fastStages - 1 ? 0 : (job.recoveryStalls ?? 0) + 1;
     const delay = stalls ? delayFor(stalledDelays, stalls - 1) : 0;
     await completeRecognition(job, fields, {
-      ...(missing.length
+      ...(missing.length || !verified
         ? { nextStage: stage + 1, nextReadAt: new Date(Date.now() + delay) }
         : {}),
       stalls,
