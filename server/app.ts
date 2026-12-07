@@ -24,6 +24,8 @@ import {
 } from "./models.js";
 import {
   participantSchema,
+  registrationGroupSchema,
+  DEFAULT_REGISTRATION_GROUP,
   OPTIONAL_IDENTITY_FIELDS,
   type ParticipantInput,
   paymentSchema,
@@ -397,9 +399,10 @@ export function createApp() {
       );
     },
   );
-  app.post("/api/participants/import/:id/commit", async (req, res) =>
-    res.json(await commitImport(req.params.id, req.session.adminId!)),
-  );
+  app.post("/api/participants/import/:id/commit", async (req, res) => {
+    const group = registrationGroupSchema.parse(req.body?.registrationGroup);
+    res.json(await commitImport(req.params.id, req.session.adminId!, group));
+  });
   app.get("/api/participants", async (req, res) =>
     res.json(await listMembers(filtersSchema.parse(req.query))),
   );
@@ -484,6 +487,7 @@ export function createApp() {
     );
     res.json({
       ...p,
+      registrationGroup: p.registrationGroup ?? DEFAULT_REGISTRATION_GROUP,
       payments: payments.map((item) =>
         paymentCategoryDisplay(item, registrationIds) === registrationFeeLabel
           ? {

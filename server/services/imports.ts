@@ -5,12 +5,14 @@ import mongoose from "mongoose";
 import { z } from "zod";
 import { Participant, Payment, Audit, ImportDraft } from "../models.js";
 import {
+  DEFAULT_REGISTRATION_GROUP,
   participantSchema,
   missingParticipantFields,
   paymentSchema,
   REGIONS,
   parseMoney,
   type ParticipantInput,
+  type RegistrationGroup,
 } from "../../shared/domain.js";
 import { normalizeParticipant } from "./members.js";
 import { regionLabel } from "../../shared/locations.js";
@@ -534,7 +536,11 @@ export async function previewImport(
     draftId,
   };
 }
-export async function commitImport(id: string, adminId: string) {
+export async function commitImport(
+  id: string,
+  adminId: string,
+  registrationGroup: RegistrationGroup = DEFAULT_REGISTRATION_GROUP,
+) {
   if (!mongoose.isValidObjectId(id))
     throw new ImportError("Импорт нөмірі дұрыс емес.");
   const session = await mongoose.startSession();
@@ -573,6 +579,7 @@ export async function commitImport(id: string, adminId: string) {
         inserted.push({
           _id,
           ...normalizeParticipant(person),
+          registrationGroup,
           importKey,
         });
         if (entry.payment)

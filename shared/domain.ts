@@ -175,8 +175,19 @@ export const paymentTimeSchema = z
   .regex(/^(?:([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?)?$/, "Уақытты тексеріңіз")
   .default("");
 const optionalDate = z.union([dateSchema, z.literal("")]).default("");
+export const REGISTRATION_GROUPS = {
+  existing: { label: "Мүшелікке өткен", target: 350 },
+  planned: { label: "Жоспар бойынша", target: 350 },
+} as const;
+export type RegistrationGroup = keyof typeof REGISTRATION_GROUPS;
+export const DEFAULT_REGISTRATION_GROUP = "existing";
+export const registrationGroupSchema = z
+  .enum(["existing", "planned"], { error: "Тіркеу тобын таңдаңыз." })
+  .default(DEFAULT_REGISTRATION_GROUP);
+
 export const participantSchema = z
   .object({
+    registrationGroup: registrationGroupSchema,
     lastName: z.string().trim().max(100).default(""),
     firstName: z.string().trim().max(100).default(""),
     notes: z.string().trim().max(4000).default(""),

@@ -93,6 +93,51 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       age: 36,
     });
   });
+  it("counts each registration group across legacy, active and archived participants", async () => {
+    const { Participant } = await import("../server/models.js");
+    const getCounts = async () =>
+      (await agent.get("/api/participants/distribution").expect(200)).body
+        .registrationCounts;
+    const before = await getCounts();
+    const legacy = await Participant.create({ lastName: "СынақТобы" });
+    await Participant.collection.updateOne(
+      { _id: legacy._id },
+      { $unset: { registrationGroup: 1 } },
+    );
+    const planned = await post("/api/participants", {
+      lastName: "СынақТобы",
+      region: "Ақтау",
+      registrationGroup: "planned",
+    }).expect(201);
+    try {
+      expect(await getCounts()).toEqual({
+        existing: before.existing + 1,
+        planned: before.planned + 1,
+      });
+      const legacyUrl = "/api/participants/" + legacy._id;
+      expect(
+        (await agent.get(legacyUrl).expect(200)).body.registrationGroup,
+      ).toBe("existing");
+      await patch(legacyUrl, {
+        registrationGroup: "planned",
+        previousValues: { registrationGroup: "existing" },
+      }).expect(200);
+      await post(legacyUrl + "/archive", {}).expect(200);
+      expect(await getCounts()).toEqual({
+        existing: before.existing,
+        planned: before.planned + 1,
+      });
+      await post(legacyUrl + "/archive", { restore: true }).expect(200);
+      expect(await getCounts()).toEqual({
+        existing: before.existing,
+        planned: before.planned + 2,
+      });
+    } finally {
+      await Participant.deleteMany({
+        _id: { $in: [legacy._id, planned.body._id] },
+      });
+    }
+  });
   it("edits participant data and finds by name or normalized phone", async () => {
     expect(
       (
@@ -857,11 +902,15 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
     expect(preview.body).toMatchObject({ ready: 1, errorCount: 0 });
     expect(await Participant.countDocuments()).toBe(before);
     const url = `/api/participants/import/${preview.body.draftId}/commit`;
-    const results = await Promise.all([post(url, {}), post(url, {})]);
+    const results = await Promise.all([
+      post(url, { registrationGroup: "planned" }),
+      post(url, { registrationGroup: "planned" }),
+    ]);
     expect(results.map((r) => r.status)).toEqual([200, 200]);
     expect(results[0].body).toMatchObject({ created: 1, payments: 1 });
     const person = await Participant.findOne({ lastName: "ExcelСынақ" }).lean();
     expect(person).toMatchObject({
+      registrationGroup: "planned",
       birthDate: "1970-05-04",
       documentNumber: "012345678",
       iin: "001234567890",
@@ -2727,7 +2776,8 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
         .post("/api/documents")
         .set("x-csrf-token", csrf)
         .field("kind", kind);
-      for (const [buffer, name] of ordered) request.attach("file", buffer, name);
+      for (const [buffer, name] of ordered)
+        request.attach("file", buffer, name);
       return request;
     };
     try {

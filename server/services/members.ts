@@ -2,7 +2,13 @@ import mongoose, { type PipelineStage } from "mongoose";
 import { z } from "zod";
 import { Participant } from "../models.js";
 import { backfillRegistrationNumbers } from "./registration-numbers.js";
-import { FEE, today } from "../../shared/domain.js";
+import {
+  DEFAULT_REGISTRATION_GROUP,
+  FEE,
+  REGIONS,
+  today,
+  type RegistrationGroup,
+} from "../../shared/domain.js";
 import {
   countParticipant,
   districtCounts,
@@ -211,7 +217,11 @@ export async function participantDistribution() {
   const filters = filtersSchema.parse({});
   const pipeline = memberPipeline(filters);
   const rows = await Participant.aggregate<{
-    _id: { region: string; ageGroup: number | null };
+    _id: {
+      region: string;
+      ageGroup: number | null;
+      registrationGroup: RegistrationGroup;
+    };
     count: number;
   }>([
     ...pipeline.slice(
@@ -223,17 +233,29 @@ export async function participantDistribution() {
         _id: {
           region: { $ifNull: ["$region", ""] },
           ageGroup: "$ageGroup",
+          registrationGroup: {
+            $ifNull: ["$registrationGroup", DEFAULT_REGISTRATION_GROUP],
+          },
         },
         count: { $sum: 1 },
       },
     },
   ]);
   const regions = new Map<string, RegionCounts>();
-  for (const { _id, count } of rows)
+  const registrationCounts: Record<RegistrationGroup, number> = {
+    existing: 0,
+    planned: 0,
+  };
+  const localRegions = new Set<string>(["", ...REGIONS]);
+  for (const { _id, count } of rows) {
     countParticipant(regions, _id.region, _id.ageGroup, count);
+    if (localRegions.has(_id.region))
+      registrationCounts[_id.registrationGroup] += count;
+  }
   return {
     total: rows.reduce((total, row) => total + row.count, 0),
     rows: districtCounts(regions),
+    registrationCounts,
   };
 }
 

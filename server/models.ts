@@ -1,5 +1,9 @@
 import mongoose, { Schema } from "mongoose";
 import {
+  DEFAULT_REGISTRATION_GROUP,
+  REGISTRATION_GROUPS,
+} from "../shared/domain.js";
+import {
   initializeRegistrationNumbers,
   reserveRegistrationNumbers,
 } from "./services/registration-numbers.js";
@@ -18,6 +22,11 @@ const participant = new Schema(
       min: 1,
       validate: Number.isSafeInteger,
       immutable: true,
+    },
+    registrationGroup: {
+      type: String,
+      enum: Object.keys(REGISTRATION_GROUPS),
+      default: DEFAULT_REGISTRATION_GROUP,
     },
     lastName: String,
     firstName: String,
