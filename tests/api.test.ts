@@ -2702,6 +2702,52 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       await Document.deleteOne({ _id: doc._id });
     }
   });
+  it("stores two identity photos as one document and recognizes reordered reuploads", async () => {
+    const sharp = (await import("sharp")).default;
+    const { Document } = await import("../server/models.js");
+    const { storage } = await import("../server/services/storage.js");
+    const create = {
+      width: 40,
+      height: 30,
+      channels: 3 as const,
+      background: "white",
+    };
+    const front = await sharp({ create }).jpeg().toBuffer();
+    const reverse = await sharp({ create: { ...create, background: "green" } })
+      .webp()
+      .toBuffer();
+    const put = vi.spyOn(storage, "put").mockResolvedValue();
+    const upload = (kind: string, swapped = false) => {
+      const files = [
+        [front, "front.jpg"],
+        [reverse, "back.webp"],
+      ] as const;
+      const ordered = swapped ? [...files].reverse() : files;
+      const request = agent
+        .post("/api/documents")
+        .set("x-csrf-token", csrf)
+        .field("kind", kind);
+      for (const [buffer, name] of ordered) request.attach("file", buffer, name);
+      return request;
+    };
+    try {
+      expect((await upload("receipt")).status).toBe(400);
+      const result = await upload("identity");
+      expect(result.status).toBe(201);
+      expect((await upload("identity", true)).body).toMatchObject({
+        id: result.body.id,
+        reused: true,
+      });
+      expect(put).toHaveBeenCalledTimes(1);
+      expect(put.mock.calls[0][2]).toBe("application/pdf");
+      const { PDFDocument } = await import("pdf-lib");
+      const pdf = await PDFDocument.load(put.mock.calls[0][1]);
+      expect(pdf.getPageCount()).toBe(2);
+    } finally {
+      put.mockRestore();
+      await Document.deleteMany({ originalName: "Жеке куәлік.pdf" });
+    }
+  });
   it("does not expose another administrator's unfinished document when uploading identical bytes", async () => {
     const sharp = (await import("sharp")).default;
     const { createHash } = await import("node:crypto");

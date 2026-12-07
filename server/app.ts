@@ -6,7 +6,6 @@ import rateLimit from "express-rate-limit";
 import bcrypt from "bcryptjs";
 import multer from "multer";
 import { fileTypeFromBuffer } from "file-type";
-import sharp from "sharp";
 import { randomBytes, createHash } from "node:crypto";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -73,6 +72,13 @@ import {
   originalFileMissing,
 } from "./services/document-errors.js";
 import { extractReceiptText } from "./services/document-fields.js";
+import {
+  checkPhoto,
+  convertHeif,
+  heifTypes,
+  identityPhotosPdf,
+  photoTypes,
+} from "./services/document-images.js";
 import {
   previewImport,
   commitImport,
@@ -941,7 +947,7 @@ export function createApp() {
   });
   const upload = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: 15 * 1024 * 1024, files: 1, fields: 2 },
+    limits: { fileSize: 15 * 1024 * 1024, files: 2, fields: 2 },
   });
   app.post(
     "/api/documents",
@@ -950,29 +956,63 @@ export function createApp() {
       limit: 15,
       message: { message: "Бір минуттан кейін қайталап көріңіз." },
     }),
-    upload.single("file"),
+    upload.array("file", 2),
     async (req, res) => {
       const kind = z.enum(["identity", "receipt"]).parse(req.body.kind);
-      if (!req.file) throw new HttpError(400, "Құжатты таңдаңыз.");
-      const type = await fileTypeFromBuffer(req.file.buffer);
+      const files = req.files as Express.Multer.File[];
+      if (!files.length) throw new HttpError(400, "Құжатты таңдаңыз.");
+      if (kind === "receipt" && files.length > 1)
+        throw new HttpError(400, "Бір төлемге бір чек жүктеңіз.");
+      const types = await Promise.all(
+        files.map(({ buffer }) =>
+          fileTypeFromBuffer(buffer).catch(() => undefined),
+        ),
+      );
+      const [first] = files;
+      const [sourceType] = types;
       if (
-        !type ||
-        !["application/pdf", "image/jpeg", "image/png"].includes(type.mime)
+        !sourceType ||
+        types.some(
+          (type) =>
+            !type ||
+            !["application/pdf", ...photoTypes, ...heifTypes].includes(
+              type.mime,
+            ),
+        )
       )
-        throw new HttpError(400, "Тек PDF, JPG және PNG файлдары қабылданады.");
-      if (type.mime.startsWith("image/"))
-        await sharp(req.file.buffer, { limitInputPixels: 25000000 })
-          .metadata()
-          .catch(() => {
-            throw new HttpError(
-              400,
-              "Суретті ашу мүмкін емес. Басқа көшірмесін жүктеңіз.",
-            );
-          });
-      else {
+        throw new HttpError(
+          400,
+          "PDF, JPG, PNG, WebP немесе HEIC файлын таңдаңыз.",
+        );
+      if (
+        files.length > 1 &&
+        types.some((type) => type?.mime === "application/pdf")
+      )
+        throw new HttpError(
+          400,
+          "Бір PDF немесе куәліктің екі суретін таңдаңыз.",
+        );
+      const fingerprints = files.map(({ buffer }) =>
+        createHash("sha256").update(buffer).digest("hex"),
+      );
+      if (files.length > 1 && fingerprints[0] === fingerprints[1])
+        throw new HttpError(
+          400,
+          "Құжаттың екі жағының бөлек суреттерін таңдаңыз.",
+        );
+      const hash =
+        files.length === 1
+          ? fingerprints[0]
+          : createHash("sha256")
+              .update(fingerprints.sort().join(":"))
+              .digest("hex");
+      let { buffer } = first;
+      let type = sourceType;
+      let originalName = first.originalname;
+      if (sourceType.mime === "application/pdf") {
         const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
         const pdf = await getDocument({
-          data: new Uint8Array(req.file.buffer),
+          data: new Uint8Array(buffer),
         }).promise.catch((error: unknown) => {
           if (error instanceof Error && error.name === "PasswordException")
             throw new HttpError(
@@ -992,8 +1032,34 @@ export function createApp() {
         } finally {
           await pdf.loadingTask.destroy();
         }
+      } else {
+        try {
+          const photos = [];
+          for (const [index, file] of files.entries()) {
+            await checkPhoto(file.buffer);
+            photos.push(
+              heifTypes.includes(types[index]!.mime)
+                ? await convertHeif(file.buffer)
+                : file.buffer,
+            );
+          }
+          if (photos.length > 1) {
+            buffer = await identityPhotosPdf(photos);
+            type = { mime: "application/pdf", ext: "pdf" };
+            originalName = "Жеке куәлік.pdf";
+          } else if (heifTypes.includes(sourceType.mime)) {
+            buffer = photos[0];
+            type = { mime: "image/jpeg", ext: "jpg" };
+            originalName = first.originalname.replace(/\.[^.]+$/u, "") + ".jpg";
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") throw error;
+          throw new HttpError(
+            400,
+            "Суретті ашу мүмкін емес. Басқа көшірмесін жүктеңіз.",
+          );
+        }
       }
-      const hash = createHash("sha256").update(req.file.buffer).digest("hex");
       const previous = await Document.find({ hash, kind })
         .sort({ createdAt: 1 })
         .lean();
@@ -1011,7 +1077,7 @@ export function createApp() {
         )
           return draft;
         // This owner has just supplied the exact original bytes again.
-        await storage.put(draft.key, req.file!.buffer, type!.mime);
+        await storage.put(draft.key, buffer, type.mime);
         return (
           (await Document.findOneAndUpdate(
             {
@@ -1048,17 +1114,17 @@ export function createApp() {
       ]
         .filter(Boolean)
         .join("/");
-      await storage.put(key, req.file.buffer, type.mime);
+      await storage.put(key, buffer, type.mime);
       try {
         const doc = await Document.create({
           kind,
           key,
           mime: type.mime,
-          size: req.file.size,
+          size: buffer.length,
           hash,
           uploadHash: req.session.adminId + ":" + kind + ":" + hash,
           ownerId: req.session.adminId,
-          originalName: req.file.originalname.slice(0, 200),
+          originalName: originalName.slice(0, 200),
           status: "queued",
         });
         res.status(201).json(uploadResult(doc));
@@ -1221,10 +1287,7 @@ export function createApp() {
       ownerId: req.session.adminId,
     });
     if (!d) throw new HttpError(404, "Құжат табылмады.");
-    if (
-      !d.mime ||
-      !["application/pdf", "image/jpeg", "image/png"].includes(d.mime)
-    )
+    if (!d.mime || !["application/pdf", ...photoTypes].includes(d.mime))
       throw new HttpError(415, "Құжаттың бұл түрін көрсету мүмкін емес.");
     const controller = new AbortController();
     const disconnected = () => controller.abort();
@@ -1408,7 +1471,9 @@ export function createApp() {
         return res.status(400).json({
           message: _req.path.includes("/import/")
             ? "Excel файлы 10 МБ-тан аспауы керек."
-            : "Файл 15 МБ-тан аспауы керек.",
+            : error.code === "LIMIT_FILE_SIZE"
+              ? "Әр файл 15 МБ-тан аспауы керек."
+              : "Бір PDF, бір чек немесе куәліктің екі суретін таңдаңыз.",
         });
       if (
         error instanceof HttpError ||

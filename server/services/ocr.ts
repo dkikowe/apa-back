@@ -3,6 +3,7 @@ export { WrongDocumentKindError } from "./ocr-policy.js";
 import { createWorker, PSM } from "tesseract.js";
 import { createCanvas, DOMMatrix, ImageData, Path2D } from "@napi-rs/canvas";
 import sharp from "sharp";
+import { documentImage, preparePhotoForReading } from "./document-images.js";
 import { invalidIdentityFields } from "../../shared/domain.js";
 import { missingDocumentFields } from "../../shared/document-recognition.js";
 import {
@@ -304,13 +305,22 @@ function recoveryPasses(image: Buffer, stage: number): RecoveryPass[] {
 // Only a perfectly uniform white or black sheet positively proves the absence
 // of print. Faint content and incomplete sides remain eligible for recovery.
 async function emptySheet(image: Buffer) {
-  const input = sharp(image, { limitInputPixels: 25_000_000 });
+  const input = documentImage(image);
   const flattened = (await input.metadata()).hasAlpha
     ? sharp(await input.flatten({ background: "white" }).png().toBuffer())
     : input;
   const { channels } = await flattened.stats();
   const colour = channels.slice(0, 3);
   return colour.every((c) => c.min === 255) || colour.every((c) => c.max === 0);
+}
+
+async function trimmedPhoto(image: Buffer) {
+  return sharp(image)
+    .trim({ threshold: 12 })
+    .resize({ width: 2400, height: 3000, fit: "inside" })
+    .sharpen()
+    .png()
+    .toBuffer();
 }
 
 // Dispute resolution is stricter than field extraction. Accept one explicit
@@ -668,6 +678,7 @@ export async function recognize(
     image: Buffer,
     seed: Record<string, string | number> = {},
     positioned: PositionedText[] = [],
+    photo = false,
   ) => {
     const fields = { ...seed, ...previous };
     const { width, height } = await sharp(image).metadata();
@@ -691,7 +702,20 @@ export async function recognize(
     };
     const passes = [
       { render: async () => image, mode: PSM.SPARSE_TEXT },
-      { render: async () => image, mode: PSM.AUTO },
+      {
+        render: () =>
+          photo ? gray().png().toBuffer() : Promise.resolve(image),
+        mode: PSM.AUTO,
+      },
+      ...(photo
+        ? [
+            { render: () => trimmedPhoto(image), mode: PSM.SPARSE_TEXT },
+            {
+              render: () => sharp(image).rotate(180).png().toBuffer(),
+              mode: PSM.SPARSE_TEXT,
+            },
+          ]
+        : []),
       {
         render: () => gray().sharpen().png().toBuffer(),
         mode: PSM.SPARSE_TEXT,
@@ -716,7 +740,7 @@ export async function recognize(
     const queue: Pass[] = (stage ? recoveryPasses(image, stage) : passes).map(
       (pass, i) => ({
         ...pass,
-        collectRows: i < 2,
+        collectRows: i < 2 || (photo && !stage),
       }),
     );
     let checkedRecipient = false;
@@ -908,6 +932,7 @@ export async function recognize(
     nativeValues: PositionedText[] = [],
     singlePage = true,
     inspectPrintedDetails = true,
+    photo = false,
   ) => {
     const fields = mergeIdentityFields({ ...previous }, seed);
     const confirmedIin = singlePage
@@ -954,6 +979,20 @@ export async function recognize(
     const passes = [
       { image: async () => image, mode: PSM.SPARSE_TEXT, positioned: true },
       { image: async () => image, mode: PSM.AUTO, positioned: true },
+      ...(photo
+        ? [
+            {
+              image: () => trimmedPhoto(image),
+              mode: PSM.SPARSE_TEXT,
+              positioned: false,
+            },
+            {
+              image: () => sharp(image).rotate(180).png().toBuffer(),
+              mode: PSM.SPARSE_TEXT,
+              positioned: false,
+            },
+          ]
+        : []),
       {
         image: () => gray().sharpen().png().toBuffer(),
         mode: PSM.SPARSE_TEXT,
@@ -1388,38 +1427,15 @@ export async function recognize(
         await pdf.loadingTask.destroy();
       }
     } else {
-      const prepared = sharp(buffer, { limitInputPixels: 25000000 })
-        .rotate()
-        .resize(
-          stage === 1
-            ? { width: 3200, height: 3800, fit: "inside" }
-            : { width: 2400, height: 3200, fit: "inside" },
-        );
-
-      const image = await prepared
-        .png()
-        .toBuffer()
-        .catch((error: unknown) => {
-          if (
-            error instanceof Error &&
-            /unsupported image format|corrupt|pixel limit|invalid.*header|premature end|unexpected end|end of stream|incomplete (?:image|buffer)/i.test(
-              error.message,
-            )
-          )
-            throw new InvalidDocumentError();
-          throw error;
-        });
+      const image = await preparePhotoForReading(buffer, stage);
       if ((await emptySheet(image)) && (await emptySheet(buffer)))
         throw new InvalidDocumentError();
       if (kind === "receipt") {
-        const original = stage
-          ? image
-          : await sharp(image).grayscale().normalize().png().toBuffer();
-        const scanned = await scanReceipt(original);
+        const scanned = await scanReceipt(image, {}, [], true);
         text = scanned.text;
         Object.assign(nativeFields, scanned.fields);
       } else {
-        const scanned = await scanIdentity(image);
+        const scanned = await scanIdentity(image, {}, [], true, true, true);
         text = scanned.text;
         identitySources.push(text);
         Object.assign(nativeFields, scanned.fields);

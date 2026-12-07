@@ -4,8 +4,8 @@ import {
   OPTIONAL_IDENTITY_FIELDS,
 } from "./domain.js";
 
-export const RECEIPT_RECOGNITION_VERSION = 10;
-export const IDENTITY_RECOGNITION_VERSION = 13;
+export const RECEIPT_RECOGNITION_VERSION = 11;
+export const IDENTITY_RECOGNITION_VERSION = 14;
 
 export const receiptKey = (value: unknown) =>
   typeof value === "string"

@@ -49,7 +49,7 @@ const labels = {
     "НОМЕР УДОСТОВЕРЕНИЯ",
     "НОМЕР ДОКУМЕНТА",
     "DOCUMENT NUMBER",
-    "DOCUMENT NO",
+    "DOCUMENT NO\\.?",
   ],
   issuedBy: [
     "БЕРГЕН ОРГАН",

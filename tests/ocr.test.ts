@@ -7,6 +7,7 @@ import {
   receiptInsteadOfIdentity,
 } from "../server/services/ocr-policy.js";
 import { recognize } from "../server/services/ocr.js";
+import { identityPhotosPdf } from "../server/services/document-images.js";
 import {
   textImage,
   textPdf,
@@ -93,6 +94,62 @@ describe("PDF text extraction", () => {
 describe.runIf(process.env.RUN_OCR_TESTS === "1")(
   "Real local Tesseract, synthetic documents only",
   () => {
+    it("combines both sides of an identity from JPEG and WebP phone photos", async () => {
+      const front = await sharp(textImage(identity))
+        .rotate(90)
+        .withMetadata({ orientation: 8 })
+        .jpeg()
+        .toBuffer();
+      const reverse = await sharp(
+        textImage([
+          "DOCUMENT NO. 123456789",
+          "ISSUED BY: TEST AUTHORITY",
+          "DATE OF ISSUE: 15.04.2020",
+          "DATE OF EXPIRY: 14.04.2030",
+        ]),
+      )
+        .webp()
+        .toBuffer();
+      const fields = await recognize(
+        await identityPhotosPdf([front, reverse]),
+        "application/pdf",
+        "identity",
+      );
+      expect(fields).toMatchObject({
+        verifiedKind: "identity",
+        iin: "000123456789",
+        lastNameLatin: "ULGIKYZY",
+        firstNameLatin: "AIGUL",
+        documentNumber: "123456789",
+        issuedBy: "TEST AUTHORITY",
+        issueDate: "2020-04-15",
+        expiryDate: "2030-04-14",
+      });
+    });
+    it("reads a small upside-down WebP receipt with a surrounding margin", async () => {
+      const photo = await sharp(textImage(receipt))
+        .resize({ width: 1050 })
+        .rotate(180)
+        .extend({
+          top: 100,
+          bottom: 100,
+          left: 100,
+          right: 100,
+          background: "white",
+        })
+        .webp({ quality: 85 })
+        .toBuffer();
+      expect(await recognize(photo, "image/webp", "receipt")).toMatchObject({
+        verifiedKind: "receipt",
+        amount: 648700,
+        receiptNumber: "TEST-2026-100",
+        paymentDate: "2026-11-18",
+        paymentTime: "16:49",
+        recipientName: "TEST ORGANIZATION",
+        payerName: "DEMO PERSON",
+        method: "TEST CARD",
+      });
+    });
     it("does not merge conflicting IINs from a text layer", async () => {
       const fields = await recognize(
         textPdf([...identity, "IIN: 999123456789"]),

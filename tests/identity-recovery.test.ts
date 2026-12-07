@@ -208,7 +208,7 @@ describe("Automatic identity recovery", () => {
   it("does not endlessly retry a missing side or invent fields", async () => {
     engine.recognize.mockResolvedValue(response(core));
     const fields = await recognize(await image(), "image/png", "identity");
-    expect(engine.recognize).toHaveBeenCalledTimes(9);
+    expect(engine.recognize).toHaveBeenCalledTimes(11);
     expect(fields.issuedBy).toBeUndefined();
     expect(fields.middleName).toBeUndefined();
     expect(missingDocumentFields("identity", fields)).toContain("кім берді");
