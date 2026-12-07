@@ -90,6 +90,17 @@ it("keeps a separate merchant BIN out of a receipt OCR line", () => {
   ).toBe("QR00000001425");
 });
 
+it.each(["Оплачено с Казр! Gold", "Оплачено\nс\nКазр!\nGоId"])(
+  "normalizes mixed-script OCR of the Kaspi Gold card source",
+  (text) => expect(extractFields(text, "receipt").method).toBe("с Kaspi Gold"),
+);
+
+it("preserves a different card product", () => {
+  expect(extractFields("Оплачено с Kaspi Red", "receipt").method).toBe(
+    "с Kaspi Red",
+  );
+});
+
 it.each([true, false])(
   "resolves a disputed photo QR only when both cropped reads agree (%s)",
   async (agree) => {

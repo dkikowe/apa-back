@@ -132,6 +132,13 @@ const labels = {
 };
 const prefix = (values: string[]) =>
   new RegExp("^(?:" + values.join("|") + ")(?=\\s|[:/|–—-]|$)", "iu");
+// OCR sometimes renders the Latin bank logo in Cyrillic, with ! for i.
+const kaspiWord = "[kк][aа][sсз][pпр][iіи1!|]";
+const goldWord = "(?:g[oо0][li1]d|голд)";
+const kaspiGold = new RegExp(
+  `(?<![\\p{L}\\p{N}])${kaspiWord}\\s+${goldWord}(?![\\p{L}\\p{N}])`,
+  "giu",
+);
 const receiptHeadings = (
   [
     "amount",
@@ -993,20 +1000,19 @@ export function extractFields(text: string, kind: string) {
       let next = sourceIndex + 1;
       if (
         /^с$/iu.test(method) &&
-        /^(?:Kaspi|Каспи|Halyk)/iu.test(lines[next] || "")
+        new RegExp(`^(?:${kaspiWord}|Halyk)(?=\\s|$)`, "iu").test(
+          lines[next] || "",
+        )
       )
         method += " " + lines[next++];
       if (
-        /^(?:с\s+)?(?:Kaspi|Каспи)$/iu.test(method) &&
-        /^(?:Gold|GoId|Голд|Red|Ред|Pay|Депозит|Депозита)$/iu.test(
+        new RegExp(`^(?:с\\s+)?${kaspiWord}$`, "iu").test(method) &&
+        new RegExp(`^(?:${goldWord}|Red|Ред|Pay|Депозит|Депозита)$`, "iu").test(
           lines[next] || "",
         )
       )
         method += " " + lines[next];
-      method = method.replace(
-        /(?:Kaspi|Каспи|Каspi)\s+(?:Gold|GoId|Gоld|Голд)/giu,
-        "Kaspi Gold",
-      );
+      method = method.replace(kaspiGold, "Kaspi Gold");
       fields.method = method.slice(0, 100);
     }
     if (!fields.recipientName && fields.amount !== undefined) {
