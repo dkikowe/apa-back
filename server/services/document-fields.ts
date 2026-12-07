@@ -955,12 +955,14 @@ export function extractFields(text: string, kind: string) {
       if (!number) number = lines[next++] || "";
       if (/^(?:QR\s*)?[\d\s]+$/i.test(number) || /^QR$/i.test(number)) {
         number = number.replace(/\s/g, "");
-        while (
-          next < lines.length &&
-          /^\d[\d ]*$/.test(lines[next]) &&
-          number.length + lines[next].replace(/ /g, "").length <= 40
-        )
-          number += lines[next++].replace(/ /g, "");
+        for (; next < lines.length && /^\d[\d ]*$/.test(lines[next]); next++) {
+          const fragment = lines[next].replace(/ /g, "");
+          if (number.length + fragment.length > 40) break;
+          // Sparse OCR can omit the next label and put the merchant BIN on
+          // its own line below a complete QR code.
+          if (/^QR\d{6,}$/i.test(number) && fragment.length === 12) break;
+          number += fragment;
+        }
       }
       if (
         /^[A-Za-z0-9][A-Za-z0-9_/-]{2,149}$/.test(number) &&

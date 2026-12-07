@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { textPdf } from "./ocr-fixtures.js";
+import { textImage, textPdf } from "./ocr-fixtures.js";
 import { recognize } from "../server/services/ocr.js";
+import { extractFields } from "../server/services/document-fields.js";
 import { missingDocumentFields } from "../shared/document-recognition.js";
 
 const reads = vi.hoisted(() => ({ page: vi.fn(), crop: vi.fn() }));
@@ -78,3 +79,55 @@ it("does not use a single crop to resolve two printed numbers", async () => {
   }
   expect(reads.crop).not.toHaveBeenCalled();
 });
+
+it("keeps a separate merchant BIN out of a receipt OCR line", () => {
+  expect(
+    extractFields("№ чека\nQR00000001425\n000000000001", "receipt")
+      .receiptNumber,
+  ).toBe("QR00000001425");
+  expect(
+    extractFields("№ чека\nQR00000\n001425", "receipt").receiptNumber,
+  ).toBe("QR00000001425");
+});
+
+it.each([true, false])(
+  "resolves a disputed photo QR only when both cropped reads agree (%s)",
+  async (agree) => {
+    const qr = "QR00000001425";
+    const label = "№ чека";
+    const bbox = { x0: 550, x1: 810, y0: 30, y1: 58 };
+    reads.page.mockResolvedValue({
+      data: {
+        text: [...lines.slice(0, -1), label, qr, "000000000001"].join("\n"),
+        blocks: [
+          {
+            paragraphs: [
+              {
+                lines: [
+                  { text: label, bbox: { ...bbox, x0: 60, x1: 200 } },
+                  { text: qr, bbox, words: [{ text: qr, bbox }] },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    });
+    reads.crop
+      .mockResolvedValueOnce(result(qr))
+      .mockResolvedValue(result(agree ? qr : "QR00000001426"));
+    const conflicts = ["receiptNumber"];
+    const fields = await recognize(
+      textImage([label + " " + qr]),
+      "image/png",
+      "receipt",
+      {
+        recoveryStage: 1,
+        conflicts,
+      },
+    );
+    expect(fields.receiptNumber).toBe(agree ? qr : undefined);
+    expect(conflicts).toEqual(agree ? [] : ["receiptNumber"]);
+    expect(reads.crop).toHaveBeenCalledTimes(2);
+  },
+);

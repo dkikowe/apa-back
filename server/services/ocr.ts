@@ -401,6 +401,24 @@ function qrPrefixMisread(value: string, qr: string) {
   );
 }
 
+function photoReceiptQr(lines: Tesseract.Line[]) {
+  const rows = receiptRows(lines);
+  const headings = rows.filter((row) =>
+    receiptHeadingFields(row.text).includes("receiptNumber"),
+  );
+  if (headings.length !== 1) return;
+  const row = headings[0];
+  const match = row.text.match(/\b(QR\d{6,39})$/iu);
+  if (!match) return;
+  const number = match[1].toUpperCase();
+  const tokens = lines
+    .flatMap((line) => line.words || [])
+    .filter((word) => /^QR\d{6,39}$/iu.test(word.text.trim()));
+  if (tokens.length !== 1 || tokens[0].text.trim().toUpperCase() !== number)
+    return;
+  return { number, box: tokens[0].bbox };
+}
+
 export async function recognize(
   buffer: Buffer,
   mime: string,
@@ -685,6 +703,7 @@ export async function recognize(
     // Scope visually verified QR codes to this page: another page may carry
     // a different receipt, which must still trigger conflict detection.
     const printedQr = new Set<string>();
+    const photoQr = new Map<string, { image: Buffer; box: Tesseract.Bbox }>();
     const gray = () => sharp(image).grayscale().normalize();
     const section = (bottom: boolean) => {
       const cropHeight = Math.ceil(height * 0.65);
@@ -767,6 +786,11 @@ export async function recognize(
         const lines =
           result.blocks?.flatMap((b) => b.paragraphs.flatMap((p) => p.lines)) ||
           [];
+        if (photo && !pass.keys && photoQr.size < 2) {
+          const token = photoReceiptQr(lines);
+          if (token && !photoQr.has(token.number))
+            photoQr.set(token.number, { image: rendered, box: token.box });
+        }
         const found = {
           ...extractFields(result.text, "receipt"),
           ...extractFields(receiptTextLines(lines), "receipt"),
@@ -920,6 +944,19 @@ export async function recognize(
         }
         queue.splice(i + 1, 0, ...targeted);
       }
+    }
+    if (
+      photoQr.size === 1 &&
+      (conflicts.includes(numberKey) || receiptNumbers.size > 1)
+    ) {
+      const [[number, token]] = photoQr;
+      if (
+        Date.now() < recoveryDeadline &&
+        (await confirmPrintedToken(token.image, token.box, number).catch(
+          () => false,
+        ))
+      )
+        resolvedNumber = number;
     }
     return { text: "", fields };
   };
