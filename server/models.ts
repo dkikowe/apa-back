@@ -132,6 +132,8 @@ const payment = new Schema(
     receiptNumberKey: String,
     method: String,
     receiptDocumentId: { type: Schema.Types.ObjectId, ref: "Document" },
+    // A link for viewing one receipt from a different payment in the split.
+    sharedReceiptDocumentId: { type: Schema.Types.ObjectId, ref: "Document" },
     fileHash: String,
     fingerprint: String,
     duplicateConfirmed: Boolean,

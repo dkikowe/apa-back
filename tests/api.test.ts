@@ -93,6 +93,83 @@ describe("Real MongoDB API integration", { concurrent: false }, () => {
       age: 36,
     });
   });
+  it("shows a shared receipt without changing the allocation or allowing that receipt to be counted again", async () => {
+    const { Admin, Document, Participant, Payment } =
+      await import("../server/models.js");
+    const admin = await Admin.findOne({ username: "test-admin" }).orFail();
+    const [original, other] = await Participant.create([
+      { ...person, lastName: "SharedReceiptSource" },
+      { ...person, lastName: "SharedReceiptShare" },
+    ]);
+    const receipt = await Document.create({
+      kind: "receipt",
+      ownerId: admin._id,
+      participantId: original._id,
+      status: "done",
+      fields: { amount: 1300000, receiptNumber: "SHARED-RECEIPT-TEST" },
+    });
+    const values = {
+      year: 2026,
+      amount: 650000,
+      paymentDate: "2026-05-01",
+      paymentTime: "14:46",
+    };
+    const [source] = await Payment.create([
+      {
+        ...values,
+        participantId: original._id,
+        receiptNumber: "SHARED-RECEIPT-TEST",
+        receiptDocumentId: receipt._id,
+      },
+      {
+        ...values,
+        participantId: other._id,
+        sharedReceiptDocumentId: receipt._id,
+      },
+    ]);
+    const read = async () =>
+      (await agent.get(`/api/participants/${other._id}?year=2026`).expect(200))
+        .body;
+    try {
+      const result = await read();
+      expect(result.totalPaid).toBe(650000);
+      expect(result.payments[0]).toMatchObject({
+        amount: 650000,
+        sharedReceipt: {
+          id: String(receipt._id),
+          number: "SHARED-RECEIPT-TEST",
+        },
+      });
+      expect(result.payments[0].receiptDocumentId).toBeUndefined();
+      await post(`/api/participants/${other._id}/payments`, {
+        ...values,
+        receiptNumber: "SHARED-RECEIPT-TEST",
+      }).expect(409);
+      // Another administrator can't read evidence that belongs to this one.
+      await Document.updateOne(
+        { _id: receipt._id },
+        { $set: { ownerId: new mongoose.Types.ObjectId() } },
+      );
+      expect((await read()).payments[0].sharedReceipt).toBeUndefined();
+      await Document.updateOne(
+        { _id: receipt._id },
+        { $set: { ownerId: admin._id } },
+      );
+      await Payment.updateOne(
+        { _id: source._id },
+        { $unset: { receiptDocumentId: 1 } },
+      );
+      const unlinked = await read();
+      expect(unlinked.payments[0].sharedReceipt).toBeUndefined();
+      expect(unlinked.totalPaid).toBe(650000);
+    } finally {
+      await Payment.deleteMany({
+        participantId: { $in: [original._id, other._id] },
+      });
+      await Document.deleteOne({ _id: receipt._id });
+      await Participant.deleteMany({ _id: { $in: [original._id, other._id] } });
+    }
+  });
   it("counts each registration group across legacy, active and archived participants", async () => {
     const { Participant } = await import("../server/models.js");
     const getCounts = async () =>

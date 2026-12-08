@@ -485,18 +485,56 @@ export function createApp() {
     const registrationIds = new Set(
       registrationCategories.map(({ _id }) => String(_id)),
     );
+    const sharedIds = payments.flatMap((payment) =>
+      payment.sharedReceiptDocumentId && !payment.receiptDocumentId
+        ? [payment.sharedReceiptDocumentId]
+        : [],
+    );
+    const sharedReceipts = new Map<string, { id: string; number: string }>();
+    if (sharedIds.length) {
+      const [files, sources] = await Promise.all([
+        Document.find({
+          _id: { $in: sharedIds },
+          kind: "receipt",
+          ownerId: req.session.adminId,
+        })
+          .select("_id fields.receiptNumber")
+          .lean(),
+        Payment.find({ receiptDocumentId: { $in: sharedIds } })
+          .select("receiptDocumentId")
+          .lean(),
+      ]);
+      const attachedIds = new Set(
+        sources.map(({ receiptDocumentId }) => String(receiptDocumentId)),
+      );
+      for (const file of files) {
+        const id = String(file._id);
+        if (attachedIds.has(id))
+          sharedReceipts.set(id, {
+            id,
+            number: String(file.fields?.receiptNumber || ""),
+          });
+      }
+    }
     res.json({
       ...p,
       registrationGroup: p.registrationGroup ?? DEFAULT_REGISTRATION_GROUP,
-      payments: payments.map((item) =>
-        paymentCategoryDisplay(item, registrationIds) === registrationFeeLabel
-          ? {
-              ...item,
-              paymentCategoryId: registration?._id,
-              paymentCategoryName: registrationFeeLabel,
-            }
-          : item,
-      ),
+      payments: payments.map(({ sharedReceiptDocumentId, ...item }) => {
+        const sharedReceipt = sharedReceipts.get(
+          String(sharedReceiptDocumentId),
+        );
+        return {
+          ...item,
+          ...(sharedReceipt ? { sharedReceipt } : {}),
+          ...(paymentCategoryDisplay(item, registrationIds) ===
+          registrationFeeLabel
+            ? {
+                paymentCategoryId: registration?._id,
+                paymentCategoryName: registrationFeeLabel,
+              }
+            : {}),
+        };
+      }),
     });
   });
   app.patch("/api/participants/:id", async (req, res) => {
@@ -899,6 +937,7 @@ export function createApp() {
             $set: values,
             $unset: {
               ...(!category ? { paymentCategoryId: 1 } : {}),
+              ...(receiptDocumentId ? { sharedReceiptDocumentId: 1 } : {}),
               fingerprint: 1,
               duplicateConfirmed: 1,
               ...(!numberKey ? { receiptNumberKey: 1, receiptCode: 1 } : {}),
